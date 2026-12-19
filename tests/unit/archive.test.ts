@@ -69,3 +69,11 @@ it('旧版仅正文记录可恢复，有本机进度时不写入冲突书目', a
   expect(await restoreArchive(clean, items)).toEqual({ added: 1, skipped: 0 })
   expect((await clean.getBook('old'))?.text).toBe(book.text)
 })
+
+it('旧备份可读，非法段内位置和过量快照不能导入', async () => {
+  const data = JSON.parse(await archive())
+  data.items[0].progress = { ...progress, offset: -1 }
+  expect(() => parseArchive(JSON.stringify(data))).toThrow()
+  data.items[0].progress = { ...progress, snapshots: Array(31).fill(progress) }
+  expect(() => parseArchive(JSON.stringify(data))).toThrow()
+})

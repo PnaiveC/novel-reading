@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import RecapPanel from './components/RecapPanel.vue'
 import ArchiveTools from './components/ArchiveTools.vue'
 import BookmarkPanel from './components/BookmarkPanel.vue'
 import RecentPanel from './components/RecentPanel.vue'
@@ -43,7 +44,7 @@ const {
   chapters,
   chapter,
   chapterIndex,
-  anchorIndex,
+  anchorIndex, offset, reviewing, daysAway, main, snapshots, canBack, canForward,
   revision,
   hasPrev,
   hasNext,
@@ -72,7 +73,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const tocOpen = ref(false)
 const settingsOpen = ref(false)
-const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | 'search' | null>(null)
+const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | 'search' | 'recap' | null>(null)
 const archiveBusy = ref(false)
 const recentBooks = ref<BookSummary[]>([])
 const { bookmarks, addBookmark, dropBookmark } = useBookmarks(library, reader, flash)
@@ -156,16 +157,16 @@ watch(
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       if (width === el.clientWidth) return
       width = el.clientWidth
-      void instance.jumpTo(chapterIndex.value, anchorIndex.value)
+      void instance.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
     })
     observer?.observe(el)
     const stopWindow = instance.onWindowChange((next) => {
       windowRange.value = next
     })
     const stopPosition = instance.onPosition((position) => {
-      setPosition(position.chapterIndex, position.paragraphIndex)
+      setPosition(position.chapterIndex, position.paragraphIndex, position.offset)
     })
-    void instance.jumpTo(chapterIndex.value, anchorIndex.value)
+    void instance.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
     onCleanup(() => {
       observer?.disconnect()
       stopWindow()
@@ -187,12 +188,12 @@ function onVisibilityChange(): void {
 
 watch([() => book.value?.id, revision], async () => {
   if (status.value !== 'reading') return
-  await viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
+  await viewport?.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
 })
 
 // 字号、页宽及目录挤压会重排前文，重新对齐到原段落。
 watch(() => Object.values(readerStyle.value).join('|'), () => {
-  if (status.value === 'reading') void viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
+  if (status.value === 'reading') void viewport?.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
 }, { flush: 'post' })
 
 watch(chapters, () => {
@@ -221,34 +222,33 @@ function saveTocWidth(width: number): void {
 
 const searchText = ref('')
 const origin = ref<Location>({ chapterIndex: 0, paragraphIndex: 0 })
-const returnPoint = ref<Location | null>(null)
-watch(book, () => { returnPoint.value = null })
+const welcome = ref(false)
+watch([chapterIndex, anchorIndex], () => { welcome.value = false })
+watch(book, () => { welcome.value = daysAway.value >= 7 && !reviewing.value }, { flush: 'post' })
 
 function startSearch() {
+  flushPosition()
   const selection = window.getSelection()
   searchText.value = selection?.anchorNode && scrollEl.value?.contains(selection.anchorNode)
     ? selection.toString().trim().slice(0, 80) : ''
-  origin.value = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
+  origin.value = reader.searchLimit.value
   openSheet('search')
 }
 
 function visit(point: Location) {
-  returnPoint.value ??= origin.value
+  welcome.value = false
   sheet.value = null
-  jumpTo(point.chapterIndex, point.paragraphIndex)
+  reader.review(point)
 }
 
-function resumeReading() {
-  const point = returnPoint.value
-  if (!point) return
-  returnPoint.value = null
-  jumpTo(point.chapterIndex, point.paragraphIndex)
-}
-
-function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts' | 'search'): void {
+function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts' | 'search' | 'recap'): void {
   if (sheet.value === next) {
     sheet.value = null
     return
+  }
+  if (next === 'recap') {
+    flushPosition()
+    welcome.value = false
   }
   sheet.value = next
   if (next === 'recent') void refreshRecent()
@@ -401,11 +401,12 @@ function onKeydown(event: KeyboardEvent): void {
     else if (tocOpen.value || settingsOpen.value) {
       tocOpen.value = false
       settingsOpen.value = false
-    } else if (immersive.value) toggleImmersive()
+    } else if (reviewing.value) reader.resume()
+    else if (immersive.value) toggleImmersive()
     return
   }
 
-  if (status.value !== 'reading' || sheet.value === 'search') return
+  if (status.value !== 'reading' || sheet.value === 'search' || sheet.value === 'recap') return
   const action = match(event)
   if (!action) return
   event.preventDefault()
@@ -525,9 +526,14 @@ onBeforeUnmount(() => {
         <button class="nav toggler" :title="`最近打开（${hint('recent')}）`" @click="runAction('recent')">
           最近
         </button>
+        <button class="nav" @click="openSheet('recap')">回顾</button>
         <button class="open" @click="openPicker">换一本</button>
       </header>
 
+      <div v-if="welcome && !sheet" class="welcome">
+        <button class="nav" @click="openSheet('recap')">已离开 {{ daysAway }} 天 · 回顾前文</button>
+        <button class="nav" @click="welcome = false">继续阅读</button>
+      </div>
       <div class="body">
         <TocPanel
           v-if="tocOpen"
@@ -585,6 +591,10 @@ onBeforeUnmount(() => {
           </main>
 
           <footer class="status" :class="{ hidden: !statusVisible }">
+            <template v-if="!reviewing && (canBack || canForward)">
+              <button class="history" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
+              <button class="history" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
+            </template>
             <span class="pos">{{ chapterLabel }}</span>
             <span class="keys">{{ keysHint }}</span>
             <span v-if="notice" class="notice">⚠ {{ notice }}</span>
@@ -629,9 +639,14 @@ onBeforeUnmount(() => {
 
     <SearchPanel v-if="sheet === 'search'" :lines="chapterParagraphs" :chapters="chapters"
       :origin="origin" :initial="searchText" @pick="visit" @close="sheet = null" />
-    <div v-if="returnPoint && !sheet && status === 'reading'" class="return">
-      <button class="nav" @click="resumeReading">↩ 回到刚才</button>
-      <button class="nav" aria-label="取消返回" @click="returnPoint = null">×</button>
+    <RecapPanel v-if="sheet === 'recap'" :main="main" :days="daysAway" :lines="paragraphsOf"
+      :chapters="chapters" :snapshots="snapshots" @pick="visit" @close="sheet = null" />
+    <div v-if="reviewing && !sheet && !settingsOpen && !tocOpen && status === 'reading'"
+      class="return">
+      <button class="nav" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
+      <button class="nav" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
+      <button class="nav" @click="reader.resume">回到主进度</button>
+      <button class="nav" @click="flushPosition(); reader.continueHere()">从这里继续读</button>
     </div>
 
     <BookmarkPanel
@@ -1003,7 +1018,10 @@ button {
   border-radius: 12px;
 }
 
-.return { position: fixed; bottom: 48px; right: 18px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
+.welcome { display: flex; justify-content: center; background: var(--panel); }
+.history { color: var(--accent); border: 0; background: transparent; cursor: pointer; padding: 3px 9px; }
+.history:disabled { opacity: .4; }
+.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 42px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
 .bar button { white-space: nowrap; }
 @media (max-width: 840px) {
   .bar { gap: 4px; padding: 6px; flex-wrap: wrap; }
@@ -1013,10 +1031,11 @@ button {
   .body { position: relative; }
 }
 @media (max-width: 720px) {
-  .bar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
-  .where { grid-column: 1 / 7; min-width: 0; }
-  .bar .open { grid-column: 7; grid-row: 1; }
-  .bar button { padding: 7px 0; }
+  .bar { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .where { grid-column: 1 / 8; min-width: 0; }
+  .bar .open { grid-column: 8; grid-row: 1; }
+  .bar button { padding: 9px 0; font-size: min(3.45vw, 13px); }
+  .return button { padding: 10px 7px; font-size: 13px; }
   .bar .count { font-size: 10px; margin-left: 1px; }
   .keys {
     display: none;

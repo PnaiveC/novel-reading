@@ -1,4 +1,5 @@
 export interface Location {
+  offset?: number
   chapterIndex: number
   paragraphIndex: number
 }

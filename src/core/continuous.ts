@@ -73,6 +73,7 @@ export interface ParagraphBox {
 }
 
 export interface ReadingPosition {
+  offset?: number
   chapterIndex: number
   paragraphIndex: number
 }

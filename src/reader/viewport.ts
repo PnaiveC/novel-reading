@@ -32,7 +32,7 @@ export interface ReadingViewportOptions {
  */
 export interface ReadingViewport {
   /** 落位：段落锚点 0 连章节标题一起顶到顶部，> 0 就落到那一段 */
-  jumpTo(chapterIndex: number, paragraphIndex: number): Promise<void>
+  jumpTo(chapterIndex: number, paragraphIndex: number, offset?: number): Promise<void>
   /** 本章开头 / 结尾（Home / End） */
   chapterStart(): void
   chapterEnd(): void
@@ -92,6 +92,33 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     })
   }
 
+  // 段落只有一个文本节点。二分定位第一行可见文字，换行后仍按同一字符恢复。
+  function characterBox(node: HTMLElement, index: number) {
+    const text = node.firstChild
+    if (!text || text.nodeType !== 3 || !text.textContent) return null
+    const range = node.ownerDocument.createRange()
+    const start = Math.min(index, text.textContent.length - 1)
+    range.setStart(text, start)
+    range.setEnd(text, start + 1)
+    return range.getBoundingClientRect?.() ?? null
+  }
+
+  function visibleOffset(node: HTMLElement) {
+    const top = container.getBoundingClientRect().top
+    const box = node.getBoundingClientRect()
+    if (box.top >= top || box.height < container.clientHeight / 2) return 0
+    let lo = 0
+    let hi = (node.textContent?.length ?? 1) - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      const rect = characterBox(node, mid)
+      if (!rect) return 0
+      if (rect.bottom <= top) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
   function topParagraph(): ReadingPosition | null {
     const nodes = container.querySelectorAll<HTMLElement>('[data-p]')
     const index = firstVisible(nodes.length, i => nodes[i].getBoundingClientRect().bottom,
@@ -100,7 +127,9 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     const node = nodes[index]
     const section = node.closest<HTMLElement>('[data-chapter]')
     if (!section) return null
-    return { chapterIndex: Number(section.dataset.chapter), paragraphIndex: Number(node.dataset.p) }
+    const offset = visibleOffset(node)
+    return { chapterIndex: Number(section.dataset.chapter), paragraphIndex: Number(node.dataset.p),
+      ...(offset ? { offset } : {}) }
   }
 
   function sectionOf(chapterIndex: number): HTMLElement | null {
@@ -128,7 +157,7 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
   }
 
   function reportPosition(next: ReadingPosition): void {
-    if (next.chapterIndex === position.chapterIndex && next.paragraphIndex === position.paragraphIndex) {
+    if (next.chapterIndex === position.chapterIndex && next.paragraphIndex === position.paragraphIndex && next.offset === position.offset) {
       return
     }
     position = next
@@ -173,12 +202,17 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
   }
 
   /** 落位：段落锚点 0 时连章节标题一起顶到顶部，> 0 时把那一段顶到顶部 */
-  function placeAt(chapterIndex: number, paragraphIndex: number): void {
+  function placeAt(chapterIndex: number, paragraphIndex: number, offset = 0): void {
     const section = sectionOf(chapterIndex)
     const node =
-      paragraphIndex > 0
+      paragraphIndex > 0 || offset > 0
         ? section?.querySelectorAll<HTMLElement>('[data-p]')[paragraphIndex]
         : null
+    const rect = offset && node ? characterBox(node, offset) : null
+    if (rect) {
+      container.scrollTop += rect.top - container.getBoundingClientRect().top
+      return
+    }
     container.scrollTop = node ? sectionTop(node) : section ? sectionTop(section) : 0
   }
 
@@ -216,15 +250,16 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     }
   }
 
-  async function jumpTo(chapterIndex: number, paragraphIndex: number): Promise<void> {
-    position = { chapterIndex, paragraphIndex }
+  async function jumpTo(chapterIndex: number, paragraphIndex: number, offset?: number): Promise<void> {
+    restoring = true
+    position = { chapterIndex, paragraphIndex, offset: offset || undefined }
     setWindow(windowAround(chapterIndex, chapterCount()))
     await afterRender()
     const section = sectionOf(chapterIndex)
-    const target = paragraphIndex > 0 ? section?.querySelectorAll<HTMLElement>('[data-p]')[paragraphIndex] : section
-    if (target) await fillBelow(sectionTop(target))
+    const target = paragraphIndex > 0 || offset ? section?.querySelectorAll<HTMLElement>('[data-p]')[paragraphIndex] : section
+    if (target) await fillBelow(offset ? sectionTop(target) + target.getBoundingClientRect().height : sectionTop(target))
     if (destroyed || position.chapterIndex !== chapterIndex || position.paragraphIndex !== paragraphIndex) return
-    placeAt(chapterIndex, paragraphIndex)
+    placeAt(chapterIndex, paragraphIndex, offset)
     holdRestore()
     await ensureWindow(chapterIndex)
   }

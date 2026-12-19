@@ -1,3 +1,4 @@
+import { MAX_SNAPSHOTS, validSnapshot } from './library'
 import { base64ToBytes, bytesToBase64 } from './base64'
 import { computeBookId } from './book'
 import { bookmarkId, type Bookmark } from './bookmarks'
@@ -51,7 +52,9 @@ function readItem(item: Item): Item {
     text = decodeText(bytes, encoding).replace(/^\uFEFF/, '')
   }
   valid(typeof text === 'string')
-  valid(progress === null || (anchor(progress) && natural(progress.updatedAt)
+  valid(progress === null || (validSnapshot(progress)
+    && (progress.snapshots === undefined || (Array.isArray(progress.snapshots)
+      && progress.snapshots.length <= MAX_SNAPSHOTS && progress.snapshots.every(validSnapshot)))
     && (progress.percent === undefined || (natural(progress.percent) && progress.percent <= 100))
     && (progress.chapterCount === undefined || natural(progress.chapterCount))))
   valid(Array.isArray(bookmarks) && bookmarks.every(b => anchor(b) && natural(b.createdAt)

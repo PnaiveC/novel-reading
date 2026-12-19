@@ -1,0 +1,120 @@
+// 用独立安装的 Playwright 跑本地交付文件，不读个人浏览器配置。
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const url = require('node:url').pathToFileURL(require('node:path').resolve('index.html')).href
+
+async function pageFor(browser) {
+  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 }, hasTouch: true })
+  page.setDefaultTimeout(8000)
+  page.on('pageerror', err => console.error(err))
+  await page.goto(url)
+  return page
+}
+
+async function check(browser) {
+  const p = await pageFor(browser)
+  const click = name => p.getByRole('button', { name, exact: true }).tap()
+  const pause = () => p.waitForTimeout(220)
+  const title = () => p.locator('.chapter-name').innerText()
+  const file = async text => {
+    await p.locator('.file-input').setInputFiles({name:'合成.txt',mimeType:'text/plain',buffer:Buffer.from(text)})
+    await p.locator('.para').first().waitFor()
+    await pause()
+  }
+  await file(Array.from({length:805},(_,i)=>'第'+(i+1)+'章 行路\n'+(i===119?'故人来访\n':'')+
+    '一江春水向东流。\n'.repeat(50)).join('\n'))
+  await click('目录')
+  await p.locator('.toc-item').nth(799).tap()
+  await pause()
+  await p.locator('[data-chapter="799"] [data-p="11"]').evaluate(el=>el.scrollIntoView())
+  await pause()
+  const visit = async () => {
+    await click('搜索')
+    await p.locator('.search input[type=search]').fill('故人')
+    await p.locator('.result').first().tap()
+    await pause()
+    assert.match(await title(), /第120章/)
+    await p.locator('.reader').evaluate(el=>el.scrollTop+=350)
+    await pause()
+  }
+  await visit()
+  await p.reload()
+  await pause()
+  assert.match(await title(), /第800章/)
+  await click('回顾')
+  assert.match(await p.locator('.recap h3').innerText(),/第 12 段/)
+  await click('继续阅读')
+  await visit()
+  await click('从这里继续读')
+  await pause()
+  await p.reload()
+  await pause()
+  assert.match(await title(), /第120章/)
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await file('第一章 长段\n'+'一江春水向东流。'.repeat(650))
+  const top = () => p.locator('.reader').evaluate(el=>el.scrollTop)
+  await p.locator('.reader').evaluate(el=>el.scrollTop=4500)
+  await pause()
+  const before = await top()
+  await p.reload()
+  await pause()
+  console.log('回看、切换、刷新通过，长段落刷新前后',before,await top())
+  assert(before>4000 && Math.abs(await top()-before)<600)
+  await p.setViewportSize({width:1280,height:840})
+  await pause()
+  assert(await top()>500)
+  await p.close()
+}
+
+async function benchmark(browser, mb) {
+  const p = await pageFor(browser)
+  await p.setViewportSize({width:1280,height:840})
+  const metrics = await p.evaluate(async size => {
+    const chapter = '风过山谷，江水东流。'.repeat(8)+'\n'
+    const parts = []
+    let bytes = 0
+    while(bytes<size*1048576) {
+      const block = '第'+(parts.length+1)+'章 行路\n'+chapter.repeat(50)
+      parts.push(block)
+      bytes += new TextEncoder().encode(block).length
+    }
+    const dt = new DataTransfer()
+    dt.items.add(new File(parts,'合成.txt',{type:'text/plain'}))
+    const input = document.querySelector('.file-input')
+    input.files=dt.files
+    const frame = () => new Promise(resolve=>requestAnimationFrame(resolve))
+    let peak = 0
+    const sample = () => { peak=Math.max(peak,performance.memory.usedJSHeapSize) }
+    const timer=setInterval(sample,10)
+    const start=performance.now()
+    input.dispatchEvent(new Event('change'))
+    while(!document.querySelector('.para')) await frame()
+    await frame()
+    const ready=performance.now()
+    window.dispatchEvent(new KeyboardEvent('keydown',{key:'f'}))
+    await frame()
+    const open=performance.now()
+    const search=document.querySelector('.search input[type=search]')
+    search.value='不曾出现'
+    search.dispatchEvent(new Event('input'))
+    await Promise.resolve()
+    document.querySelector('.search input[type=checkbox]').click()
+    await new Promise(r=>setTimeout(r,155))
+    const cancel=performance.now()
+    document.querySelector('[aria-label="关闭搜索"]').click()
+    await frame()
+    sample()
+    clearInterval(timer)
+    return [ready-start,open-ready,performance.now()-cancel,peak/1048576].map(Math.round)
+  }, mb)
+  console.log(mb,'MiB：首屏 / 搜索面板 / 关闭响应 (ms) / 采样 JS 堆 (MiB)',metrics)
+  await p.close()
+}
+
+;(async()=>{
+  const browser=await chromium.launch({channel:'msedge',args:['--enable-precise-memory-info']})
+  try {
+    if(process.argv.includes('--bench')) for(const size of [10,30,50]) await benchmark(browser,size)
+    else await check(browser)
+  } finally { await browser.close() }
+})().catch(e=>{console.error(e);process.exitCode=1})
