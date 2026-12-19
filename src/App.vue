@@ -6,7 +6,10 @@ import RecentPanel from './components/RecentPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import ShortcutPanel from './components/ShortcutPanel.vue'
 import TocPanel from './components/TocPanel.vue'
-import { makeBookmark, removeBookmark, upsertBookmark, type Bookmark } from './core/bookmarks'
+import type { Bookmark } from './core/bookmarks'
+import SearchPanel from './components/SearchPanel.vue'
+import type { Location } from './core/search'
+import { useBookmarks } from './composables/useBookmarks'
 import { createLibrary, type BookSummary, type Library } from './core/library'
 import type { Encoding } from './core/encoding'
 import { FONT_STACKS } from './core/settings'
@@ -26,6 +29,13 @@ const library = props.library ?? createLibrary()
 /** N4：「刚发生了什么」只有这一处记账——浮层绑 receipt，状态栏绑 notice */
 const { notice, receipt, flash, board: notices } = useNotices()
 
+const reader = useReader({
+  library, notices,
+  confirmUpdate: ({ from, to, before, after, marks }) => window.confirm(
+    `《${to}》在《${from}》的基础上追加了正文（${before} → ${after} 章）。\n` +
+    `继承进度和 ${marks} 条书签吗？旧版仍会保留。取消将作为新书打开。`,
+  ),
+})
 const {
   status,
   errorMessage,
@@ -42,6 +52,7 @@ const {
   encodingLabel,
   canSwitchEncoding,
   paragraphsOf,
+  chapterParagraphs,
   openFile,
   restoreLastBook,
   openStored,
@@ -50,13 +61,7 @@ const {
   jumpTo,
   nextChapter,
   prevChapter,
-} = useReader({
-  library, notices,
-  confirmUpdate: ({ from, to, before, after, marks }) => window.confirm(
-    `《${to}》在《${from}》的基础上追加了正文（${before} → ${after} 章）。\n` +
-    `继承进度和 ${marks} 条书签吗？旧版仍会保留。取消将作为新书打开。`,
-  ),
-})
+} = reader
 
 const { settings, update: updateSettings, reset: resetSettings } = useSettings()
 const { bindings: shortcuts, setKey, reset: resetShortcuts, match, hint } = useShortcuts()
@@ -67,10 +72,10 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const tocOpen = ref(false)
 const settingsOpen = ref(false)
-const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | null>(null)
+const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | 'search' | null>(null)
 const archiveBusy = ref(false)
 const recentBooks = ref<BookSummary[]>([])
-const bookmarks = ref<Bookmark[]>([])
+const { bookmarks, addBookmark, dropBookmark } = useBookmarks(library, reader, flash)
 const systemDark = ref(systemPrefersDark())
 const revealTop = ref(false)
 const revealBottom = ref(false)
@@ -177,23 +182,12 @@ watch([() => book.value?.id, revision], async () => {
   await viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
 })
 
-watch(
-  () => book.value?.id,
-  async (id) => {
-    bookmarks.value = id ? await library.loadBookmarks(id) : []
-  },
-)
-
 watch(chapters, () => {
   const last = Math.max(0, chapters.value.length - 1)
   if (chapterIndex.value > last) chapterIndex.value = last
 })
 
 /* ------------------------------------------------------------------ 面板 */
-
-function messageOf(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error)
-}
 
 /** 目录宽度：拖动中只改本地状态，松手才落盘 */
 const tocWidth = ref(prefs.value.tocWidth)
@@ -207,7 +201,33 @@ function saveTocWidth(width: number): void {
   updatePrefs({ tocWidth: width })
 }
 
-function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts'): void {
+const searchText = ref('')
+const origin = ref<Location>({ chapterIndex: 0, paragraphIndex: 0 })
+const returnPoint = ref<Location | null>(null)
+watch(book, () => { returnPoint.value = null })
+
+function startSearch() {
+  const selection = window.getSelection()
+  searchText.value = selection?.anchorNode && scrollEl.value?.contains(selection.anchorNode)
+    ? selection.toString().trim().slice(0, 80) : ''
+  origin.value = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
+  openSheet('search')
+}
+
+function visit(point: Location) {
+  returnPoint.value ??= origin.value
+  sheet.value = null
+  jumpTo(point.chapterIndex, point.paragraphIndex)
+}
+
+function resumeReading() {
+  const point = returnPoint.value
+  if (!point) return
+  returnPoint.value = null
+  jumpTo(point.chapterIndex, point.paragraphIndex)
+}
+
+function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts' | 'search'): void {
   if (sheet.value === next) {
     sheet.value = null
     return
@@ -241,53 +261,9 @@ async function dropBook(id: string): Promise<void> {
   }
 }
 
-async function addBookmark(): Promise<void> {
-  const current = book.value
-  if (!current) {
-    flash('还没有打开的书，书签没加成')
-    return
-  }
-  const text = paragraphsOf(chapterIndex.value)[anchorIndex.value] ?? ''
-  const bookmark = makeBookmark({
-    chapterIndex: chapterIndex.value,
-    paragraphIndex: anchorIndex.value,
-    chapterTitle: chapter.value?.title ?? '',
-    text,
-    createdAt: Date.now(),
-  })
-  const before = bookmarks.value
-  const exists = before.some((item) => item.id === bookmark.id)
-  const next = upsertBookmark(before, bookmark)
-  try {
-    await library.saveBookmarks(current.id, next)
-  } catch (error) {
-    flash(`书签没存下（${messageOf(error)}），换个位置再试试`)
-    return
-  }
-  bookmarks.value = next
-  flash(exists ? '这条书签已经有了 · 已更新时间' : `已加书签 · ${chapter.value?.title ?? ''}`)
-}
-
 function pickBookmark(bookmark: Bookmark): void {
   sheet.value = null
   jumpTo(bookmark.chapterIndex, bookmark.paragraphIndex)
-}
-
-async function dropBookmark(id: string): Promise<void> {
-  const current = book.value
-  if (!current) {
-    flash('还没有打开的书，书签没删掉')
-    return
-  }
-  const next = removeBookmark(bookmarks.value, id)
-  try {
-    await library.saveBookmarks(current.id, next)
-  } catch (error) {
-    flash(`书签没删掉（${messageOf(error)}）`)
-    return
-  }
-  bookmarks.value = next
-  flash('已删掉这条书签')
 }
 
 function cycleTheme(): void {
@@ -371,6 +347,9 @@ function runAction(id: ShortcutActionId): void {
     case 'bookmarks':
       openSheet('bookmarks')
       break
+    case 'search':
+      startSearch()
+      break
     case 'recent':
       openSheet('recent')
       break
@@ -401,7 +380,7 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
 
-  if (status.value !== 'reading') return
+  if (status.value !== 'reading' || sheet.value === 'search') return
   const action = match(event)
   if (!action) return
   event.preventDefault()
@@ -497,6 +476,7 @@ onBeforeUnmount(() => {
           <span class="book-name">{{ book?.name }}</span>
           <span class="chapter-name">{{ chapter?.title }}</span>
         </div>
+        <button class="nav" :title="'搜索与回顾（' + hint('search') + '）'" @mousedown.prevent @click="startSearch">搜索</button>
         <button
           class="nav toggler"
           :title="`书签列表（${hint('bookmarks')}）；加书签 ${hint('bookmark')}`"
@@ -613,6 +593,13 @@ onBeforeUnmount(() => {
       <ArchiveTools :library="library" :settings="settings" :count="recentBooks.length"
         :current-id="book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="updateSettings" />
     </RecentPanel>
+
+    <SearchPanel v-if="sheet === 'search'" :lines="chapterParagraphs" :chapters="chapters"
+      :origin="origin" :initial="searchText" @pick="visit" @close="sheet = null" />
+    <div v-if="returnPoint && !sheet && status === 'reading'" class="return">
+      <button class="nav" @click="resumeReading">↩ 回到刚才</button>
+      <button class="nav" aria-label="取消返回" @click="returnPoint = null">×</button>
+    </div>
 
     <BookmarkPanel
       v-if="sheet === 'bookmarks'"
@@ -981,6 +968,14 @@ button {
   border-radius: 12px;
 }
 
+.return { position: fixed; bottom: 48px; right: 18px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
+.bar button { white-space: nowrap; }
+@media (max-width: 840px) {
+  .bar { gap: 4px; padding: 6px; flex-wrap: wrap; }
+  .bar button { padding: 6px 7px; font-size: 13px; }
+  .where { order: -1; flex: 1 0 100%; flex-direction: row; justify-content: center; gap: 8px; }
+  .bar { justify-content: center; }
+}
 @media (max-width: 720px) {
   .keys {
     display: none;
