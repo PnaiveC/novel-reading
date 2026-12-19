@@ -50,7 +50,13 @@ const {
   jumpTo,
   nextChapter,
   prevChapter,
-} = useReader({ library, notices })
+} = useReader({
+  library, notices,
+  confirmUpdate: ({ from, to, before, after, marks }) => window.confirm(
+    `《${to}》在《${from}》的基础上追加了正文（${before} → ${after} 章）。\n` +
+    `继承进度和 ${marks} 条书签吗？旧版仍会保留。取消将作为新书打开。`,
+  ),
+})
 
 const { settings, update: updateSettings, reset: resetSettings } = useSettings()
 const { bindings: shortcuts, setKey, reset: resetShortcuts, match, hint } = useShortcuts()
@@ -412,14 +418,20 @@ async function onPick(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await openFile(file)
+  if (file && status.value !== 'loading') {
+    sheet.value = null
+    await openFile(file)
+  }
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
   dragging.value = false
   if (archiveBusy.value) return
   const file = event.dataTransfer?.files?.[0]
-  if (file) await openFile(file)
+  if (file && status.value !== 'loading') {
+    sheet.value = null
+    await openFile(file)
+  }
 }
 
 onMounted(() => {

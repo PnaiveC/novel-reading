@@ -9,6 +9,7 @@ import {
   type StoredBook,
 } from '../core/library'
 import { createNoticeBoard, type NoticeBoard } from '../core/notice'
+import { inheritSerial, type UpdateOffer } from '../core/serial'
 import { splitParagraphs } from '../core/paragraphs'
 import { computeBookSpan, percentAt, positionLabel } from '../core/position'
 
@@ -22,6 +23,7 @@ export interface OpenableFile {
 }
 
 export interface UseReaderOptions {
+  confirmUpdate?: (offer: UpdateOffer) => boolean
   library?: Library
   now?: () => number
   /** 「刚发生了什么」的记账处（N4）：状况报给它，别自己开一条通道 */
@@ -144,6 +146,10 @@ export function useReader(options: UseReaderOptions = {}) {
       const previous = await library.getBook(computeBookId(bytes)).catch(() => null)
       // 上次手动选过编码就沿用（B1），别再让自动识别顶掉用户的选择
       const loaded = loadBookFromBytes(file.name, bytes, previous?.encodingLocked ? previous.encoding : undefined)
+      if (!previous && options.confirmUpdate) {
+        const inherited = await inheritSerial(library, loaded, book.value?.id, options.confirmUpdate, now())
+        if (inherited) notices.flash('已继承进度和书签，旧版仍在最近打开中')
+      }
       rawBytes.value = bytes
       encodingLocked.value = Boolean(previous?.encodingLocked)
       stored = previous
