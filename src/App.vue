@@ -152,6 +152,13 @@ watch(
       afterRender: () => nextTick(),
     })
     viewport = instance
+    let width = el.clientWidth
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (width === el.clientWidth) return
+      width = el.clientWidth
+      void instance.jumpTo(chapterIndex.value, anchorIndex.value)
+    })
+    observer?.observe(el)
     const stopWindow = instance.onWindowChange((next) => {
       windowRange.value = next
     })
@@ -160,6 +167,7 @@ watch(
     })
     void instance.jumpTo(chapterIndex.value, anchorIndex.value)
     onCleanup(() => {
+      observer?.disconnect()
       stopWindow()
       stopPosition()
       instance.destroy()
@@ -181,6 +189,11 @@ watch([() => book.value?.id, revision], async () => {
   if (status.value !== 'reading') return
   await viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
 })
+
+// 字号、页宽及目录挤压会重排前文，重新对齐到原段落。
+watch(() => Object.values(readerStyle.value).join('|'), () => {
+  if (status.value === 'reading') void viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
+}, { flush: 'post' })
 
 watch(chapters, () => {
   const last = Math.max(0, chapters.value.length - 1)
@@ -405,24 +418,29 @@ function openPicker(): void {
   fileInput.value?.click()
 }
 
+async function importFile(file?: File) {
+  if (!file || archiveBusy.value || status.value === 'loading') return
+  sheet.value = null
+  if (/\.json$/i.test(file.name)) {
+    openSheet('recent')
+    flash('请点击「恢复备份」选择 JSON 文件')
+    return
+  }
+  await openFile(file)
+}
+
 async function onPick(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file && status.value !== 'loading') {
-    sheet.value = null
-    await openFile(file)
-  }
+  await importFile(file)
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
   dragging.value = false
   if (archiveBusy.value) return
   const file = event.dataTransfer?.files?.[0]
-  if (file && status.value !== 'loading') {
-    sheet.value = null
-    await openFile(file)
-  }
+  await importFile(file)
 }
 
 onMounted(() => {
@@ -582,6 +600,7 @@ onBeforeUnmount(() => {
     <section v-else-if="status === 'error'" class="center">
       <p class="error">打不开这个文件：{{ errorMessage }}</p>
       <button class="primary" @click="openPicker">重新选一个 TXT</button>
+      <button class="nav" @click="openSheet('recent')">本机书库与备份</button>
     </section>
 
     <section v-else class="center">

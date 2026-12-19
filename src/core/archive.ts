@@ -38,7 +38,7 @@ function readItem(item: Item): Item {
   const { book, progress, bookmarks } = item
   const { id, name, size, encoding, addedAt, lastOpenedAt, encodingLocked, raw } =
     book as StoredBook & { raw?: string }
-  valid(typeof id === 'string' && /^[a-z0-9]+-[a-z0-9]+$/.test(id) && typeof name === 'string')
+  valid(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && typeof name === 'string')
   valid(natural(size) && natural(addedAt) && natural(lastOpenedAt))
   valid(typeof encoding === 'string' && Object.hasOwn(ENCODING_LABELS, encoding))
   valid(encodingLocked === undefined || typeof encodingLocked === 'boolean')

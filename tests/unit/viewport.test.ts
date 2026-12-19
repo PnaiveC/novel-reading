@@ -16,8 +16,8 @@ interface Context {
 }
 
 /** 测试扮演 App + Vue 的那一半：订阅窗口变化就重建 DOM、订阅位置上报告就记账 */
-function openViewport(chapters = 40): Context {
-  const layout = createReaderLayout({ chapters })
+function openViewport(chapters = 40, paragraphsPerChapter = 10): Context {
+  const layout = createReaderLayout({ chapters, paragraphsPerChapter })
   const frames = createFrameQueue()
   const positions: ReadingPosition[] = []
   const windows: ChapterWindow[] = []
@@ -169,6 +169,29 @@ describe('阅读视口：窗口与滚动补偿（C4 + ADR-0001）', () => {
     await context.viewport.jumpTo(3, 4)
     expect(context.layout.visualTop({ chapterIndex: 3, paragraphIndex: 4 })).toBe(0)
     expect(context.layout.visualTop({ chapterIndex: 3, paragraphIndex: null })).toBeLessThan(0)
+  })
+
+  it('短章节铺满一屏后仍能往下翻，跳章不会被窗口底部卡住', async () => {
+    const context = openViewport(40, 1)
+    await context.viewport.jumpTo(10, 0)
+    drain(context)
+    expect(context.layout.visualTop({ chapterIndex: 10, paragraphIndex: null })).toBe(0)
+    expect(context.viewport.chapterWindow().end).toBeGreaterThan(12)
+    context.viewport.turnPage(1)
+    await settle()
+    expect(context.layout.topRow()?.chapterIndex).toBeGreaterThan(10)
+  })
+
+  it('Home 和 End 立即同步进度，章末仍能读到本章最后一段', async () => {
+    const context = openViewport(15, 80)
+    await context.viewport.jumpTo(3, 8)
+    drain(context)
+    context.viewport.chapterStart()
+    expect(context.positions.at(-1)).toEqual({ chapterIndex: 3, paragraphIndex: 0 })
+    context.viewport.chapterEnd()
+    expect(context.positions.at(-1)).toEqual({ chapterIndex: 3, paragraphIndex: 60 })
+    expect(context.layout.visualTop({ chapterIndex: 3, paragraphIndex: 79 })).toBeLessThan(600)
+    expect(context.layout.visualTop({ chapterIndex: 3, paragraphIndex: 79 })).toBeGreaterThan(500)
   })
 
   it('翻页一次一屏，往回一屏回到原处', async () => {

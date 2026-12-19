@@ -1,3 +1,4 @@
+import { firstVisible } from '../../src/core/continuous'
 import { describe, expect, it } from 'vitest'
 import {
   extendedWindow,
@@ -59,4 +60,10 @@ describe('连续阅读窗口（C4）', () => {
     expect(isInWindow(window, 4)).toBe(true)
     expect(isInWindow(window, 8)).toBe(false)
   })
+})
+
+it('一万段只测量对数次，顶部恰好碰到底边时取下一段', () => {
+  let calls = 0
+  expect(firstVisible(10000, i => { calls++; return (i + 1) * 10 }, 59870)).toBe(5987)
+  expect(calls).toBeLessThanOrEqual(14)
 })

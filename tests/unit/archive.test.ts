@@ -55,3 +55,17 @@ it('小存储写入中途失败，撤回本书和索引', async () => {
   expect(await library.listBooks()).toEqual([])
   expect(await library.getBook(book.id)).toBeNull()
 })
+
+it('旧版仅正文记录可恢复，有本机进度时不写入冲突书目', async () => {
+  const old = createLibrary({ indexedDb: null, storage: null })
+  await old.saveBook({ ...book, bytes: undefined, id: 'old' })
+  const { items } = parseArchive(await exportArchive(old, DEFAULT_SETTINGS))
+  const library = createLibrary({ indexedDb: new IDBFactory() })
+  await library.saveProgress('old', progress)
+  expect(await restoreArchive(library, items)).toEqual({ added: 0, skipped: 1 })
+  expect(await library.getBook('old')).toBeNull()
+  expect(await library.loadProgress('old')).toEqual(progress)
+  const clean = createLibrary({ indexedDb: null, storage: null })
+  expect(await restoreArchive(clean, items)).toEqual({ added: 1, skipped: 0 })
+  expect((await clean.getBook('old'))?.text).toBe(book.text)
+})

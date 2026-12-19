@@ -300,7 +300,7 @@ export function createLibrary(options: LibraryOptions = {}): Library {
         [indexKey(book.id), JSON.stringify(summarize(book))],
         [bookmarksKey(book.id), JSON.stringify(bookmarks)],
       ]
-      if (progress) rows.push([progressKey(book.id), JSON.stringify(progress)])
+      rows.push([progressKey(book.id), JSON.stringify(progress)])
       return (await pick()).insert(book, rows)
     },
     saveBook,

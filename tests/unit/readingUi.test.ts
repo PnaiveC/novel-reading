@@ -487,6 +487,15 @@ describe('连续阅读（C4）', () => {
 })
 
 describe('最近打开列表（C5）', () => {
+  it('误拖 JSON 打开恢复入口，不作为小说写入', async () => {
+    const wrapper = await mountApp()
+    const before = await readerLibrary().listBooks()
+    await wrapper.get('.app').trigger('drop', { dataTransfer: { files: [new File(['{}'], '备份.json')] } })
+    await flushPromises()
+    expect(wrapper.get('.recent').text()).toContain('恢复备份')
+    expect(await readerLibrary().listBooks()).toEqual(before)
+  })
+
   const OTHER_NOVEL = ['第一章 另一本', '别的正文。', '', '第二章 结束', '收尾。'].join('\n')
 
   async function mountTwoBooks() {
