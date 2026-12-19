@@ -34,6 +34,7 @@ npm run build   # 类型检查 + 生产构建（产出 dist/index.html，并抄�
 
 ## 文档
 
+- [ROADMAP.md](ROADMAP.md) 记录 v2.1 至 v3.0 的计划与验收标准。下次从「保护主阅读进度」开始。
 - [CONTEXT.md](CONTEXT.md)：术语表（书 / 章节 / 段落锚点 / 阅读位置 / 阅读视口 / 章节窗口 / 书库 …）
 - [v2-features.md](v2-features.md)：v2 功能清单（A → B → C → D，逐个实现与验收）
 - [docs/v2-plan.md](docs/v2-plan.md)：v2 方案（交付形态、里程碑、验收标准）
