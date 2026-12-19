@@ -128,7 +128,7 @@ export function useReader(options: UseReaderOptions = {}) {
       await library.saveBook(record)
       await library.setLastBook(loaded.id)
       stored = record
-      return null
+      return (await library.storageKind()) === 'memory' ? '浏览器存储不可用，关闭后会丢失，请及时备份。' : null
     } catch (error) {
       const reason = error instanceof StorageFullError ? error.message : messageOf(error)
       return `本书没能存到本机（${reason}），这次照常读，下次打开需要重新选文件。`

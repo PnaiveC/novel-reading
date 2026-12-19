@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { BookSummary } from '../core/library'
 import { formatStamp } from '../core/time'
 
+const busy = ref(false)
 const props = defineProps<{
   books: readonly BookSummary[]
   currentId?: string
@@ -13,6 +14,7 @@ const emit = defineEmits<{
   open: [id: string]
   remove: [id: string]
   close: []
+  busy: [value: boolean]
 }>()
 
 function sizeLabel(size: number): string {
@@ -32,6 +34,11 @@ function progressLabel(book: BookSummary): string {
   return progress.percent === undefined ? chapter : `${chapter} · 全书 ${progress.percent}%`
 }
 
+function setBusy(value: boolean) {
+  busy.value = value
+  emit('busy', value)
+}
+
 const rows = computed(() =>
   props.books.map((book) => ({
     ...book,
@@ -43,27 +50,28 @@ const rows = computed(() =>
 </script>
 
 <template>
-  <div class="mask" @click.self="emit('close')">
+  <div class="mask" @click.self="!busy && emit('close')">
     <section class="card recent">
       <header class="head">
         <h2>最近打开</h2>
-        <button class="x" title="收起（Esc）" @click="emit('close')">×</button>
+        <button :disabled="busy" class="x" title="收起（Esc）" @click="emit('close')">×</button>
       </header>
 
       <p v-if="!rows.length" class="empty">本机还没有书：把 TXT 拖进窗口就有了。</p>
 
       <ul v-else class="list">
         <li v-for="row in rows" :key="row.id" class="row" :class="{ current: row.id === props.currentId }">
-          <button class="open" @click="emit('open', row.id)">
+          <button :disabled="busy" class="open" @click="emit('open', row.id)">
             <span class="name">
               {{ row.name }}
               <span v-if="row.id === props.currentId" class="badge">在读</span>
             </span>
             <span class="meta">{{ row.progress }} · {{ row.stamp }}<template v-if="row.size"> · {{ row.size }}</template></span>
           </button>
-          <button class="del" :title="`从本机删掉《${row.name}》`" @click="emit('remove', row.id)">删除</button>
+          <button :disabled="busy" class="del" :title="`从本机删掉《${row.name}》`" @click="emit('remove', row.id)">删除</button>
         </li>
       </ul>
+      <slot :set-busy="setBusy" />
     </section>
   </div>
 </template>

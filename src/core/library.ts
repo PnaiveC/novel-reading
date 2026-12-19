@@ -40,6 +40,8 @@ export interface BookSummary {
  * 列表一行带上进度，调用方不必知道东西存在哪。
  */
 export interface Library {
+  storageKind(): Promise<LocalBackend['kind']>
+  insertBook(book: StoredBook, progress: ReadingProgress | null, bookmarks: Bookmark[]): Promise<boolean>
   saveBook(book: StoredBook): Promise<void>
   getBook(id: string): Promise<StoredBook | null>
   getLastBook(): Promise<StoredBook | null>
@@ -292,6 +294,15 @@ export function createLibrary(options: LibraryOptions = {}): Library {
   }
 
   return {
+    storageKind: async () => (await pick()).kind,
+    async insertBook(book, progress, bookmarks) {
+      const rows: [string, string][] = [
+        [indexKey(book.id), JSON.stringify(summarize(book))],
+        [bookmarksKey(book.id), JSON.stringify(bookmarks)],
+      ]
+      if (progress) rows.push([progressKey(book.id), JSON.stringify(progress)])
+      return (await pick()).insert(book, rows)
+    },
     saveBook,
     getBook,
     getLastBook,

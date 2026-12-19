@@ -1,0 +1,57 @@
+import { expect, it } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { createLibrary } from '../../src/core/library'
+import { loadBookFromBytes } from '../../src/core/book'
+import { makeBookmark } from '../../src/core/bookmarks'
+import { DEFAULT_SETTINGS } from '../../src/core/settings'
+import { exportArchive, parseArchive, restoreArchive } from '../../src/core/archive'
+import { memoryStorage } from '../helpers/fakes'
+
+const source = createLibrary({ indexedDb: null, storage: null })
+const loaded = loadBookFromBytes('甲.txt', new TextEncoder().encode('第一章 起\n甲\n乙'))
+const book = { ...loaded, addedAt: 1, lastOpenedAt: 2 }
+const progress = { chapterIndex: 0, paragraphIndex: 1, updatedAt: 3 }
+const marks = [makeBookmark({ ...progress, createdAt: 4 })]
+const archive = async () => {
+  await source.insertBook(book, progress, marks)
+  return exportArchive(source, DEFAULT_SETTINGS, book.id)
+}
+
+it.each([
+  createLibrary({ indexedDb: new IDBFactory() }),
+  createLibrary({ indexedDb: null, storage: memoryStorage() }),
+  createLibrary({ indexedDb: null, storage: null }),
+])('备份往返，重复恢复不覆盖后来进度', async library => {
+  const data = parseArchive(await archive())
+  expect(data.settings).toEqual(DEFAULT_SETTINGS)
+  expect(await restoreArchive(library, data.items)).toEqual({ added: 1, skipped: 0 })
+  expect((await library.getBook(book.id))?.text).toBe(book.text)
+  expect(await library.loadBookmarks(book.id)).toEqual(marks)
+  expect(await library.loadProgress(book.id)).toEqual(progress)
+  await library.saveProgress(book.id, { ...progress, updatedAt: 10 })
+  expect(await restoreArchive(library, data.items)).toEqual({ added: 0, skipped: 1 })
+  expect((await library.loadProgress(book.id))?.updatedAt).toBe(10)
+})
+
+it('拒绝损坏的原始文件、负锚点、重复项和未知版本', async () => {
+  const raw = await archive()
+  const data = JSON.parse(raw)
+  expect(() => parseArchive(raw.replace('"version":1', '"version":2'))).toThrow()
+  expect(() => parseArchive(raw.replace('"paragraphIndex":1', '"paragraphIndex":-1'))).toThrow()
+  expect(() => parseArchive(raw.replace(data.items[0].book.raw, 'AAAA'))).toThrow()
+  data.items.push(data.items[0])
+  expect(() => parseArchive(JSON.stringify(data))).toThrow()
+})
+
+it('小存储写入中途失败，撤回本书和索引', async () => {
+  const storage = memoryStorage()
+  const write = storage.setItem.bind(storage)
+  storage.setItem = (key, value) => {
+    if (key.includes('bookmarks:')) throw new Error('quota')
+    write(key, value)
+  }
+  const library = createLibrary({ indexedDb: null, storage })
+  await expect(restoreArchive(library, parseArchive(await archive()).items)).rejects.toThrow('写入失败')
+  expect(await library.listBooks()).toEqual([])
+  expect(await library.getBook(book.id)).toBeNull()
+})

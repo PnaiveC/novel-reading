@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import ArchiveTools from './components/ArchiveTools.vue'
 import BookmarkPanel from './components/BookmarkPanel.vue'
 import RecentPanel from './components/RecentPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
@@ -61,6 +62,7 @@ const dragging = ref(false)
 const tocOpen = ref(false)
 const settingsOpen = ref(false)
 const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | null>(null)
+const archiveBusy = ref(false)
 const recentBooks = ref<BookSummary[]>([])
 const bookmarks = ref<Bookmark[]>([])
 const systemDark = ref(systemPrefersDark())
@@ -378,6 +380,7 @@ function runAction(id: ShortcutActionId): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (archiveBusy.value) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (event.altKey || event.ctrlKey || event.metaKey) return
@@ -414,6 +417,7 @@ async function onPick(event: Event): Promise<void> {
 
 async function onDrop(event: DragEvent): Promise<void> {
   dragging.value = false
+  if (archiveBusy.value) return
   const file = event.dataTransfer?.files?.[0]
   if (file) await openFile(file)
 }
@@ -578,6 +582,7 @@ onBeforeUnmount(() => {
       <h1 class="title">把 TXT 小说拖进来</h1>
       <p class="muted">或者</p>
       <button class="primary" @click="openPicker">选择文件</button>
+      <button class="nav" @click="openSheet('recent')">本机书库与备份</button>
       <p class="fine">
         单文件、断网可用；打开过的书留在本机，下次打开自动回到上次读到的位置，最近读过的几本也能一键接着读。
       </p>
@@ -589,8 +594,13 @@ onBeforeUnmount(() => {
       :current-id="book?.id"
       @open="openRecentBook"
       @remove="dropBook"
+      @busy="archiveBusy = $event"
       @close="sheet = null"
-    />
+      v-slot="{ setBusy }"
+    >
+      <ArchiveTools :library="library" :settings="settings" :count="recentBooks.length"
+        :current-id="book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="updateSettings" />
+    </RecentPanel>
 
     <BookmarkPanel
       v-if="sheet === 'bookmarks'"
