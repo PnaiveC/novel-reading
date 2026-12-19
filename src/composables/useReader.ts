@@ -51,6 +51,7 @@ export function useReader(options: UseReaderOptions = {}) {
   const notices = options.notices ?? createNoticeBoard()
 
   const status = ref<ReaderStatus>('empty')
+  const removed = ref(false)
   const errorMessage = ref('')
   const book = ref<LoadedBook | null>(null)
   const chapterIndex = ref(0)
@@ -113,6 +114,7 @@ export function useReader(options: UseReaderOptions = {}) {
 
   /** 把这本书存到本机（A3）；存不下不致命，本次照读——返回该说的话，交给记账处 */
   async function remember(loaded: LoadedBook): Promise<string | null> {
+    if (removed.value) return '本书已从书库删除，这次阅读不再保存。'
     const previous = stored
     try {
       const stamp = now()
@@ -152,6 +154,7 @@ export function useReader(options: UseReaderOptions = {}) {
       }
       rawBytes.value = bytes
       encodingLocked.value = Boolean(previous?.encodingLocked)
+      removed.value = false
       stored = previous
       show(loaded, await progressOf(loaded))
       anchorMemory = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
@@ -170,6 +173,7 @@ export function useReader(options: UseReaderOptions = {}) {
 
   /** 从本机取出的一本书上屏（C5 换书与 A3 自动回到上次那本共用这条） */
   async function loadStored(record: StoredBook): Promise<void> {
+    removed.value = false
     stored = record
     rawBytes.value = record.bytes?.length ? record.bytes : null
     encodingLocked.value = Boolean(record.encodingLocked)
@@ -242,7 +246,7 @@ export function useReader(options: UseReaderOptions = {}) {
 
   /** 位置写盘：带上章节总数与百分比，C5 的最近打开列表直接显示 */
   function persistProgress(): void {
-    if (!book.value) return
+    if (!book.value || removed.value) return
     const progress: ReadingProgress = {
       chapterIndex: chapterIndex.value,
       paragraphIndex: anchorIndex.value,
@@ -299,6 +303,7 @@ export function useReader(options: UseReaderOptions = {}) {
 
   return {
     status,
+    removed,
     errorMessage,
     book,
     chapters,

@@ -148,6 +148,8 @@ function text(event: Event): string {
 <style scoped>
 .panel {
   flex: none;
+  max-height: 55dvh;
+  overflow: auto;
   padding: 10px 16px 12px;
   border-bottom: 1px solid var(--border, #e3ddd0);
   background: var(--bar, #fbf9f4);
@@ -199,6 +201,7 @@ select:disabled {
 }
 
 .actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
   margin-left: auto;

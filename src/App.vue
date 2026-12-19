@@ -192,6 +192,11 @@ watch(chapters, () => {
 /** 目录宽度：拖动中只改本地状态，松手才落盘 */
 const tocWidth = ref(prefs.value.tocWidth)
 
+function pickChapter(index: number) {
+  if (window.innerWidth <= 720) tocOpen.value = false
+  jumpTo(index, 0)
+}
+
 function dragToc(width: number): void {
   tocWidth.value = width
 }
@@ -254,6 +259,7 @@ async function dropBook(id: string): Promise<void> {
   try {
     // 一次删掉这本书的全部足迹：正文 / 索引 / 进度 / 书签 / 上次打开指针
     await library.removeBook(id)
+    if (current) reader.removed.value = true
     await refreshRecent()
     flash(current ? '已从本机删掉这本，本次阅读不受影响，下次打开要重新选文件' : '已从本机删掉这本')
   } catch (error) {
@@ -292,6 +298,12 @@ function onPointerMove(event: MouseEvent): void {
   const height = window.innerHeight || 0
   revealTop.value = event.clientY <= 64
   revealBottom.value = height > 0 && event.clientY >= height - 56
+}
+
+function toggleTouchBars(event: MouseEvent) {
+  if (!immersive.value || !window.matchMedia?.('(pointer: coarse)').matches) return
+  if ((event.target as HTMLElement).closest('button') || window.getSelection()?.toString()) return
+  revealTop.value = revealBottom.value = !revealTop.value
 }
 
 function onPointerLeave(): void {
@@ -503,9 +515,11 @@ onBeforeUnmount(() => {
           v-if="tocOpen"
           :chapters="chapters"
           :current="chapterIndex"
+          :hide-future="prefs.hideFuture"
+          @privacy="updatePrefs({ hideFuture: $event })"
           :book-name="book?.name"
           :width="tocWidth"
-          @pick="jumpTo($event, 0)"
+          @pick="pickChapter"
           @resize="dragToc"
           @resize-end="saveTocWidth"
           @close="tocOpen = false"
@@ -527,7 +541,7 @@ onBeforeUnmount(() => {
             @close="settingsOpen = false"
           />
 
-          <main ref="scrollEl" class="reader">
+          <main ref="scrollEl" class="reader" @click="toggleTouchBars">
             <article class="page">
               <section
                 v-for="index in renderedChapters"
@@ -591,7 +605,7 @@ onBeforeUnmount(() => {
       v-slot="{ setBusy }"
     >
       <ArchiveTools :library="library" :settings="settings" :count="recentBooks.length"
-        :current-id="book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="updateSettings" />
+        :current-id="reader.removed.value ? undefined : book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="updateSettings" />
     </RecentPanel>
 
     <SearchPanel v-if="sheet === 'search'" :lines="chapterParagraphs" :chapters="chapters"
@@ -899,7 +913,9 @@ button {
   bottom: 64px;
   z-index: 60;
   transform: translateX(-50%);
-  max-width: min(560px, 86vw);
+  width: max-content;
+  max-width: min(560px, 80vw);
+  pointer-events: none;
   padding: 8px 16px;
   border: 1px solid var(--border, #e3ddd0);
   border-radius: 999px;
@@ -975,8 +991,14 @@ button {
   .bar button { padding: 6px 7px; font-size: 13px; }
   .where { order: -1; flex: 1 0 100%; flex-direction: row; justify-content: center; gap: 8px; }
   .bar { justify-content: center; }
+  .body { position: relative; }
 }
 @media (max-width: 720px) {
+  .bar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .where { grid-column: 1 / 7; min-width: 0; }
+  .bar .open { grid-column: 7; grid-row: 1; }
+  .bar button { padding: 7px 0; }
+  .bar .count { font-size: 10px; margin-left: 1px; }
   .keys {
     display: none;
   }

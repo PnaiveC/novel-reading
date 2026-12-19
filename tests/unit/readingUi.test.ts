@@ -79,6 +79,19 @@ beforeEach(() => {
 })
 
 describe('目录（B3）', () => {
+  it('隐藏后文时标题和筛选均不泄露，按序号仍可定位', async () => {
+    const wrapper = await mountApp()
+    await pressKey('d')
+    await wrapper.get('.filters input[type=checkbox]').setValue(true)
+    expect(loadUiPrefs().hideFuture).toBe(true)
+    expect(wrapper.get('.toc').html()).not.toContain('重逢')
+    await wrapper.get('.filters input[type=search]').setValue('重逢')
+    expect(wrapper.findAll('.toc-item')).toHaveLength(0)
+    await wrapper.get('.filters input[type=search]').setValue('2')
+    await wrapper.get('.toc-item').trigger('click')
+    expect(wrapper.get('.chapter-name').text()).toContain('重逢')
+  })
+
   it('列出全部章节、当前章高亮，点第 3 章直接到位', async () => {
     const wrapper = await mountApp()
     expect(wrapper.find('.toc').exists()).toBe(false)
@@ -545,17 +558,27 @@ describe('最近打开列表（C5）', () => {
     await flushPromises()
 
     await rowOf(wrapper, '另一本.txt').find('.del').trigger('click')
+    expect(await library.getBook(idB)).not.toBeNull()
+    await buttonByText(wrapper, '取消').trigger('click')
+    await rowOf(wrapper, '另一本.txt').find('.del').trigger('click')
+    await buttonByText(wrapper, '确认删除').trigger('click')
     await flushPromises()
     expect(await library.getBook(idB)).toBeNull()
     expect(rowOf(wrapper, '长篇.txt').text()).toContain('长篇.txt')
     expect(wrapper.findAll('.recent .row')).toHaveLength(1)
 
     await rowOf(wrapper, '长篇.txt').find('.del').trigger('click')
+    await buttonByText(wrapper, '确认删除').trigger('click')
     await flushPromises()
     expect(await library.listBooks()).toEqual([])
     expect(await library.getBook(idA)).toBeNull()
     expect(wrapper.find('.chapter-name').text()).toBe('第一章 初见')
     expect(wrapper.find('.toast-float').text()).toContain('已从本机删掉')
+    await pressKey('Escape')
+    await pressKey('ArrowRight')
+    await pressKey('a')
+    expect(await library.loadBookmarks(idA)).toEqual([])
+    expect(await library.loadProgress(idA)).toBeNull()
   })
 })
 

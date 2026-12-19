@@ -12,7 +12,7 @@ export function useBookmarks(library: Library, reader: Reader, flash: (message: 
   const bookmarks = ref<Bookmark[]>([])
 
   watch(
-    () => book.value?.id,
+    () => reader.removed.value ? undefined : book.value?.id,
     async (id) => {
       bookmarks.value = []
       if (!id) return
@@ -26,6 +26,10 @@ export function useBookmarks(library: Library, reader: Reader, flash: (message: 
   )
 
   async function addBookmark(): Promise<void> {
+    if (reader.removed.value) {
+      flash('本书已移除，请重新打开 TXT 后再管理书签')
+      return
+    }
     const current = book.value
     if (!current) {
       flash('还没有打开的书，书签没加成')
@@ -54,6 +58,10 @@ export function useBookmarks(library: Library, reader: Reader, flash: (message: 
   }
 
   async function dropBookmark(id: string): Promise<void> {
+    if (reader.removed.value) {
+      flash('本书已移除，请重新打开 TXT 后再管理书签')
+      return
+    }
     const current = book.value
     if (!current) {
       flash('还没有打开的书，书签没删掉')

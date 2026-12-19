@@ -4,6 +4,7 @@ import type { BookSummary } from '../core/library'
 import { formatStamp } from '../core/time'
 
 const busy = ref(false)
+const pending = ref<string | null>(null)
 const props = defineProps<{
   books: readonly BookSummary[]
   currentId?: string
@@ -68,7 +69,12 @@ const rows = computed(() =>
             </span>
             <span class="meta">{{ row.progress }} · {{ row.stamp }}<template v-if="row.size"> · {{ row.size }}</template></span>
           </button>
-          <button :disabled="busy" class="del" :title="`从本机删掉《${row.name}》`" @click="emit('remove', row.id)">删除</button>
+          <div v-if="pending === row.id" class="confirm">
+            <span>同时删除进度和书签？</span>
+            <button class="del" :disabled="busy" @click="pending = null">取消</button>
+            <button class="del" :disabled="busy" @click="pending = null; emit('remove', row.id)">确认删除</button>
+          </div>
+          <button v-else :disabled="busy" class="del" @click="pending = row.id">删除</button>
         </li>
       </ul>
       <slot :set-busy="setBusy" />
@@ -203,6 +209,9 @@ const rows = computed(() =>
   cursor: pointer;
 }
 
+.confirm { display: flex; flex-wrap: wrap; gap: 4px; max-width: 142px; font-size: 12px; }
+.confirm span { color: var(--accent); }
+.card { max-height: 86dvh; }
 .del:hover {
   border-color: var(--accent, #b06a2c);
   color: var(--accent, #b06a2c);
