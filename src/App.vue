@@ -91,10 +91,30 @@ const immersive = computed(() => prefs.value.immersive)
 const barVisible = computed(
   () => !immersive.value || revealTop.value || tocOpen.value || settingsOpen.value || sheet.value !== null,
 )
+const seek = ref<number | null>(null)
+const destination = computed(() => {
+  if (seek.value === null) return null
+  const point = reader.preview(seek.value / 10000)
+  const line = paragraphsOf(point.chapterIndex)[point.paragraphIndex] ?? ''
+  return { ...point, excerpt: line.slice(point.offset, point.offset + 48) }
+})
+
+function cancelSeek() {
+  seek.value = null
+}
+
+function confirmSeek() {
+  const target = destination.value
+  if (!target) return
+  cancelSeek()
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+  jumpTo(target.chapterIndex, target.paragraphIndex, target.offset)
+}
+
 const statusVisible = computed(
   () =>
     !immersive.value ||
-    revealBottom.value ||
+    seek.value !== null || revealBottom.value ||
     sheet.value !== null ||
     Boolean(notice.value) ||
     Boolean(receipt.value),
@@ -201,16 +221,27 @@ function pauseScroll() {
 }
 
 function manualInput(event: Event) {
+  if (event.type === 'pointerdown') {
+    pausedByTouch = running.value || seek.value !== null
+    if (!(event.target instanceof Element && event.target.closest('.seek'))) cancelSeek()
+  }
+  if (event.type === 'wheel') cancelSeek()
   if (event.target instanceof Element && event.target.closest('.auto-scroll')) {
-    if (!(event instanceof KeyboardEvent) || event.target instanceof HTMLInputElement ||
-        event.key === 'Enter' || event.key === ' ') return
+    if (event.type !== 'wheel' && (!(event instanceof KeyboardEvent) || event.target instanceof HTMLInputElement ||
+        event.key === 'Enter' || event.key === ' ')) return
   }
   pauseScroll()
 }
 
 const blocked = computed(() => status.value !== 'reading' || !!sheet.value ||
   tocOpen.value || settingsOpen.value || dragging.value)
-watch(blocked, value => { if (value) pauseScroll() }, { flush: 'sync' })
+watch([book, revision], cancelSeek)
+watch(blocked, value => {
+  if (value) {
+    pauseScroll()
+    cancelSeek()
+  }
+}, { flush: 'sync' })
 // 跳转已经设置了新位置，此时不能再把旧 DOM 的位置写回。
 watch([revision, book, scrollEl], stopScroll, { flush: 'sync' })
 
@@ -231,6 +262,7 @@ function toggleScroll() {
 
 function onVisibilityChange(): void {
   if (document.visibilityState === 'hidden') {
+    cancelSeek()
     stopScroll()
     flushPosition()
   }
@@ -363,10 +395,34 @@ function onPointerMove(event: MouseEvent): void {
   revealBottom.value = height > 0 && event.clientY >= height - 56
 }
 
-function toggleTouchBars(event: MouseEvent) {
-  if (!immersive.value || !window.matchMedia?.('(pointer: coarse)').matches) return
-  if ((event.target as HTMLElement).closest('button') || window.getSelection()?.toString()) return
-  revealTop.value = revealBottom.value = !revealTop.value
+let pausedByTouch = false
+let tap: PointerEvent | null = null
+const interactive = 'a,button,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"],[tabindex]'
+
+function protectedTarget(event: PointerEvent) {
+  return (event.target instanceof Element && event.target.closest(interactive)) ||
+    window.getSelection()?.toString() || blocked.value
+}
+
+function beginTap(event: PointerEvent) {
+  tap = event.pointerType === 'touch' && event.isPrimary && !pausedByTouch &&
+    !protectedTarget(event) ? event : null
+}
+
+function trackTap(event: PointerEvent) {
+  if (tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) > 10) tap = null
+}
+
+function finishTap(event: PointerEvent) {
+  trackTap(event)
+  const start = tap
+  tap = null
+  if (!start || start.pointerId !== event.pointerId || event.timeStamp - start.timeStamp > 350 ||
+      protectedTarget(event) || !scrollEl.value) return
+  const rect = scrollEl.value.getBoundingClientRect()
+  const x = (event.clientX - rect.left) / rect.width
+  if (x < 1 / 3 || x > 2 / 3) viewport?.turnPage(x < 0.5 ? -1 : 1)
+  else if (immersive.value) revealTop.value = revealBottom.value = !revealTop.value
 }
 
 function onPointerLeave(): void {
@@ -440,6 +496,14 @@ function runAction(id: ShortcutActionId): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (seek.value !== null) {
+    if (event.key === 'Escape' || (event.key === 'Enter' && event.target instanceof HTMLInputElement)) {
+      event.preventDefault()
+      if (event.key === 'Escape') cancelSeek()
+      else confirmSeek()
+    }
+    return
+  }
   if (event.target instanceof Element && event.target.closest('.auto-scroll') &&
       ['Enter', ' '].includes(event.key)) return
   if (archiveBusy.value) return
@@ -503,8 +567,9 @@ onMounted(() => {
   window.addEventListener('pointerdown', manualInput, true)
   window.addEventListener('click', manualInput, true)
   window.addEventListener('keydown', manualInput, true)
-  window.addEventListener('wheel', pauseScroll, true)
+  window.addEventListener('wheel', manualInput, true)
   window.addEventListener('pagehide', pauseScroll, true)
+  window.addEventListener('blur', cancelSeek)
   window.addEventListener('blur', pauseScroll)
   window.addEventListener('beforeunload', flushPosition)
   window.addEventListener('keydown', onKeydown)
@@ -519,8 +584,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', manualInput, true)
   window.removeEventListener('click', manualInput, true)
   window.removeEventListener('keydown', manualInput, true)
-  window.removeEventListener('wheel', pauseScroll, true)
+  window.removeEventListener('wheel', manualInput, true)
   window.removeEventListener('pagehide', pauseScroll, true)
+  window.removeEventListener('blur', cancelSeek)
   window.removeEventListener('blur', pauseScroll)
   window.removeEventListener('beforeunload', flushPosition)
   window.removeEventListener('keydown', onKeydown)
@@ -638,7 +704,8 @@ onBeforeUnmount(() => {
           />
 
           <main ref="scrollEl" class="reader"
-            :style="{ backgroundColor: settings.colors?.background, color: settings.colors?.text }" @click="toggleTouchBars">
+            :style="{ backgroundColor: settings.colors?.background, color: settings.colors?.text }"
+            @pointerdown="beginTap" @pointermove="trackTap" @pointercancel="tap = null" @pointerup="finishTap">
             <article class="page">
               <section
                 v-for="index in renderedChapters"
@@ -664,6 +731,18 @@ onBeforeUnmount(() => {
           </main>
 
           <footer class="status" :class="{ hidden: !statusVisible }">
+            <div class="seek" @pointercancel="cancelSeek">
+              <input type="range" min="0" max="10000" aria-label="全书进度"
+                :aria-valuetext="((seek ?? reader.fraction.value * 10000) / 100).toFixed(2) + '%'"
+                :disabled="blocked" :value="seek ?? Math.round(reader.fraction.value * 10000)"
+                @input="seek = Number(($event.target as HTMLInputElement).value)" />
+              <div v-if="destination && seek !== null" class="preview">
+                <strong>{{ reviewing ? '回看 · ' : '' }}{{ (seek / 100).toFixed(2) }}% · {{ chapters[destination.chapterIndex]?.title }} · 第 {{ destination.paragraphIndex + 1 }} 段</strong>
+                <p>{{ destination.excerpt }}</p>
+                <button class="nav" @click="cancelSeek">取消</button>
+                <button class="nav" @click="confirmSeek">跳转</button>
+              </div>
+            </div>
             <template v-if="!reviewing && (canBack || canForward)">
               <button class="history" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
               <button class="history" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
@@ -722,7 +801,7 @@ onBeforeUnmount(() => {
       :origin="origin" :initial="searchText" @pick="visit" @close="sheet = null" />
     <RecapPanel v-if="sheet === 'recap'" :main="main" :days="daysAway" :lines="paragraphsOf"
       :chapters="chapters" :snapshots="snapshots" @pick="visit" @close="sheet = null" />
-    <div v-if="reviewing && !sheet && !settingsOpen && !tocOpen && status === 'reading'"
+    <div v-if="reviewing && seek === null && !sheet && !settingsOpen && !tocOpen && status === 'reading'"
       class="return">
       <button class="nav" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
       <button class="nav" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
@@ -984,6 +1063,16 @@ button {
   font-size: 0.9em;
 }
 
+.seek { flex: 0 0 100%; position: relative; }
+.seek input { display: block; margin: 0; width: 100%; height: 24px; accent-color: var(--accent); }
+.preview {
+  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  width: min(100%, 420px); padding: 12px; box-sizing: border-box; z-index: 35;
+  background: var(--bar); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: 0 4px 20px #0002; overflow-wrap: anywhere;
+}
+.preview p { margin: 6px 0; line-height: 1.6; }
+.preview strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .auto-scroll {
   display: flex;
   align-items: center;
@@ -1110,7 +1199,7 @@ button {
 .welcome { display: flex; justify-content: center; background: var(--panel); }
 .history { color: var(--accent); border: 0; background: transparent; cursor: pointer; padding: 3px 9px; }
 .history:disabled { opacity: .4; }
-.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 76px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
+.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 108px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
 .bar button { white-space: nowrap; }
 @media (max-width: 840px) {
   .bar { gap: 4px; padding: 6px; flex-wrap: wrap; }
