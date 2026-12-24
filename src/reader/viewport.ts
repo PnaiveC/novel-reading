@@ -36,6 +36,8 @@ export interface ReadingViewport {
   /** 本章开头 / 结尾（Home / End） */
   chapterStart(): void
   chapterEnd(): void
+  /** 按时间前进，返回 false 表示已到全书末尾 */
+  advance(seconds: number, speed: number): boolean
   /** 翻页：最多一屏，不越过上下边界（PgDn / PgUp） */
   turnPage(direction: 1 | -1): void
   /** 立刻按当前滚动位置同步一次（切后台 / 卸载前 flush） */
@@ -284,6 +286,25 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     holdRestore()
   }
 
+  // 只保留浏览器取整造成的余量，窗口裁剪后的坐标以实际位置为准。
+  let remainder = 0
+  function advance(seconds: number, speed: number): boolean {
+    if (destroyed) return false
+    if (restoring || !container.clientHeight) return true
+    const before = container.scrollTop
+    const distance = remainder + speed * seconds
+    if (distance >= 1) {
+      container.scrollTop = before + Math.floor(distance)
+    }
+    remainder = distance - (container.scrollTop - before)
+    if (container.scrollTop + container.clientHeight < container.scrollHeight - 1) return true
+    remainder = 0
+    // 短章可能只滚到了当前窗口底部。同步前记录边界，等新章节渲染后再判定。
+    const last = window.end >= chapterCount() - 1
+    syncPosition()
+    return !last
+  }
+
   function turnPage(direction: 1 | -1): void {
     container.scrollTop = pageTurnTop(
       {
@@ -302,6 +323,7 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     jumpTo,
     chapterStart,
     chapterEnd,
+    advance,
     turnPage,
     syncPosition,
     chapterWindow: () => ({ ...window }),
