@@ -87,6 +87,54 @@ async function check(browser) {
   await pause()
   console.log('回看、切换、刷新通过，长段落刷新前后',before,await top())
   assert(before>4000 && Math.abs(await top()-before)<600)
+  const visibleChar = () => p.locator('.reader').evaluate(reader => {
+    const top = reader.getBoundingClientRect().top
+    const paragraphs = [...reader.querySelectorAll('.para')]
+    const el = paragraphs.find(node => node.getBoundingClientRect().bottom > top)
+    const prefix = paragraphs.slice(0, paragraphs.indexOf(el)).reduce((n,node)=>n+node.textContent.length,0)
+    const range = document.createRange()
+    let lo = 0, hi = el.textContent.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      range.setStart(el.firstChild, mid)
+      range.setEnd(el.firstChild, mid + 1)
+      if (range.getBoundingClientRect().bottom <= top) lo = mid + 1
+      else hi = mid
+    }
+    return prefix + lo
+  })
+  const anchor = await visibleChar()
+  console.log("起始字符", anchor)
+  assert(anchor > 500)
+  await click('排版')
+  await p.getByLabel('仅此书').check()
+  await p.locator('.panel input[type=range]').first().fill('28')
+  await p.locator('.colors input').first().fill('#ddeeff')
+  await p.locator('.colors input').last().fill('#112233')
+  await p.getByLabel('预设名称').fill('大字蓝底')
+  await click('保存预设')
+  await pause()
+  assert(Math.abs(await visibleChar()-anchor)<25)
+  await click('恢复默认')
+  await pause()
+  assert(Math.abs(await visibleChar()-anchor)<25)
+  await click('大字蓝底')
+  await click('收起')
+  await pause()
+  assert(Math.abs(await visibleChar()-anchor)<25)
+  await p.reload()
+  await pause()
+  assert(Math.abs(await visibleChar()-anchor)<25)
+  assert.deepEqual(await p.locator('.para').first().evaluate(el=>[
+    getComputedStyle(el).fontSize, getComputedStyle(el).color,
+    getComputedStyle(el.closest('.reader')).backgroundColor
+  ]), ['28px','rgb(17, 34, 51)','rgb(221, 238, 255)'])
+  await click('排版')
+  await p.getByLabel('仅此书').uncheck()
+  await click('收起')
+  await pause()
+  assert(Math.abs(await visibleChar()-anchor)<25)
+  assert.equal(await p.locator('.para').first().evaluate(el=>getComputedStyle(el).fontSize),'18px')
   await p.setViewportSize({width:1280,height:840})
   await pause()
   assert(await top()>500)

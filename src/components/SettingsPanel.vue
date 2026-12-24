@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { ENCODING_OPTIONS, type Encoding } from '../core/encoding'
 import { FONT_OPTIONS, type ReadingSettings } from '../core/settings'
 import { THEME_OPTIONS } from '../core/theme'
 
 const props = defineProps<{
   settings: ReadingSettings
+  individual: boolean
+  presets: Map<string, ReadingSettings>
+  resolvedTheme: 'light' | 'dark' | 'sepia'
   encoding: Encoding
   encodingLabel: string
   canSwitchEncoding: boolean
@@ -17,8 +21,24 @@ const emit = defineEmits<{
   immersive: []
   shortcuts: []
   reset: []
+  scope: [on: boolean]
+  save: [name: string]
+  remove: [name: string]
+  apply: [value: ReadingSettings]
   close: []
 }>()
+
+const name = ref('')
+const palette = computed(() => props.settings.colors ?? {
+  light: { background: '#f6f3ec', text: '#2c2a26' },
+  dark: { background: '#16181b', text: '#c9c7c3' },
+  sepia: { background: '#f3ead7', text: '#3b3225' },
+}[props.resolvedTheme])
+
+function save() {
+  emit('save', name.value.trim())
+  name.value = ''
+}
 
 function number(event: Event): number {
   return Number((event.target as HTMLInputElement).value)
@@ -31,6 +51,10 @@ function text(event: Event): string {
 
 <template>
   <section class="panel">
+    <div class="row scope">
+      <label><input type="checkbox" :checked="individual" @change="emit('scope', !individual)" />仅此书</label>
+      <span>{{ individual ? '取消勾选将清除本书设置，恢复继承' : '继承全局默认，修改会影响所有继承的书' }}</span>
+    </div>
     <div class="row">
       <label class="field">
         <span>字号 {{ props.settings.fontSize }}px</span>
@@ -124,7 +148,7 @@ function text(event: Event): string {
         <span>主题（T 循环）</span>
         <select
           :value="props.settings.theme"
-          @change="emit('update', { theme: text($event) as ReadingSettings['theme'] })"
+          @change="emit('update', { theme: text($event) as ReadingSettings['theme'], colors: undefined })"
         >
           <option v-for="item in THEME_OPTIONS" :key="item.value" :value="item.value">
             {{ item.label }}
@@ -133,6 +157,26 @@ function text(event: Event): string {
         <small class="hint">「跟随系统」跟着电脑的浅色 / 深色走</small>
       </label>
 
+    </div>
+    <div class="row colors">
+      <label>背景 <input type="color" :value="palette.background"
+        @input="emit('update', { colors: { ...palette, background: text($event) } })" /></label>
+      <label>文字 <input type="color" :value="palette.text"
+        @input="emit('update', { colors: { ...palette, text: text($event) } })" /></label>
+      <button v-if="settings.colors" @click="emit('update', { colors: undefined })">使用主题配色</button>
+    </div>
+    <div class="row presets">
+      <input v-model="name" aria-label="预设名称" placeholder="预设名称" maxlength="24"
+        @keydown.enter.prevent="!$event.isComposing && save()" />
+      <button :disabled="!name.trim()" @click="save">
+        {{ presets.has(name.trim()) ? '覆盖同名预设' : '保存预设' }}
+      </button>
+      <span v-for="[key, value] in presets" :key="key">
+        <button @click="emit('apply', value)">{{ key }}</button>
+        <button :aria-label="'删除预设 ' + key" @click="emit('remove', key)">×</button>
+      </span>
+    </div>
+    <div class="row">
       <div class="actions">
         <button :class="{ on: props.immersive }" title="沉浸模式（M）：平时只剩正文" @click="emit('immersive')">
           沉浸模式{{ props.immersive ? '（开）' : '' }}
@@ -163,6 +207,15 @@ function text(event: Event): string {
   align-items: flex-end;
   gap: 10px 20px;
 }
+
+.scope, .colors, .presets { align-items: center; gap: 6px 12px; }
+.scope label, .colors label { display: inline-flex; align-items: center; gap: 4px; }
+.colors input { width: 42px; height: 28px; padding: 1px; cursor: pointer; }
+.presets input {
+  width: 10em; padding: 6px 8px; border-radius: 5px;
+  background: var(--bg); color: inherit; border: 1px solid var(--border);
+}
+.presets span { display: flex; max-width: 100%; overflow-wrap: anywhere; }
 
 .row + .row {
   margin-top: 8px;

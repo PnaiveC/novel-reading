@@ -64,7 +64,10 @@ const {
   prevChapter,
 } = reader
 
-const { settings, update: updateSettings, reset: resetSettings } = useSettings()
+const {
+  settings, update: updateSettings, reset: resetSettings, individual, setIndividual,
+  presets, savePreset, removePreset, replace: replaceSettings,
+} = useSettings(() => book.value?.id)
 const { bindings: shortcuts, setKey, reset: resetShortcuts, match, hint } = useShortcuts()
 const { prefs, update: updatePrefs, toggleImmersive } = useUiPrefs()
 
@@ -334,7 +337,7 @@ function pickBookmark(bookmark: Bookmark): void {
 
 function cycleTheme(): void {
   const next = nextTheme(settings.value.theme)
-  updateSettings({ theme: next })
+  updateSettings({ theme: next, colors: undefined })
   const label = resolvedTheme.value === 'dark' ? '夜间' : resolvedTheme.value === 'sepia' ? '护眼' : '日间'
   flash(next === 'auto' ? `主题：跟随系统（当前${label}）` : `主题：${label}`)
 }
@@ -615,6 +618,13 @@ onBeforeUnmount(() => {
           <SettingsPanel
             v-if="settingsOpen"
             :settings="settings"
+            :individual="individual"
+            :presets="presets"
+            :resolved-theme="resolvedTheme"
+            @scope="setIndividual"
+            @save="savePreset"
+            @remove="removePreset"
+            @apply="replaceSettings"
             :encoding="encoding"
             :encoding-label="encodingLabel"
             :can-switch-encoding="canSwitchEncoding"
@@ -627,7 +637,8 @@ onBeforeUnmount(() => {
             @close="settingsOpen = false"
           />
 
-          <main ref="scrollEl" class="reader" @click="toggleTouchBars">
+          <main ref="scrollEl" class="reader"
+            :style="{ backgroundColor: settings.colors?.background, color: settings.colors?.text }" @click="toggleTouchBars">
             <article class="page">
               <section
                 v-for="index in renderedChapters"
@@ -704,7 +715,7 @@ onBeforeUnmount(() => {
       v-slot="{ setBusy }"
     >
       <ArchiveTools :library="library" :settings="settings" :count="recentBooks.length"
-        :current-id="reader.removed.value ? undefined : book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="updateSettings" />
+        :current-id="reader.removed.value ? undefined : book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="replaceSettings" />
     </RecentPanel>
 
     <SearchPanel v-if="sheet === 'search'" :lines="chapterParagraphs" :chapters="chapters"
