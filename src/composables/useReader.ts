@@ -13,7 +13,7 @@ import {
 import { createNoticeBoard, type NoticeBoard } from '../core/notice'
 import { inheritSerial, type UpdateOffer } from '../core/serial'
 import { splitParagraphs } from '../core/paragraphs'
-import { computeBookSpan, percentAt, positionLabel } from '../core/position'
+import { computeBookSpan, paragraphSpan, seekPosition, positionLabel, type BookSpan } from '../core/position'
 
 export type ReaderStatus = 'empty' | 'loading' | 'reading' | 'error'
 
@@ -115,11 +115,37 @@ export function useReader(options: UseReaderOptions = {}) {
   const encoding = computed<Encoding>(() => book.value?.encoding ?? 'utf-8')
   const canSwitchEncoding = computed(() => Boolean(rawBytes.value?.length))
   const span = computed(() => computeBookSpan(chapters.value))
+  const spans = new WeakMap<string[], BookSpan>()
+  function spanOf(index: number) {
+    const lines = paragraphsOf(index)
+    let result = spans.get(lines)
+    if (!result) {
+      result = paragraphSpan(lines)
+      spans.set(lines, result)
+    }
+    return result
+  }
+
+  function preview(fraction: number) {
+    return seekPosition(span.value, fraction, spanOf)
+  }
+
+  const fraction = computed(() => {
+    const { offsets, total } = span.value
+    if (!total) return 0
+    const i = chapterIndex.value
+    const start = offsets[i]
+    const length = (offsets[i + 1] ?? total) - start
+    const local = spanOf(i)
+    const char = (local.offsets[anchorIndex.value] ?? 0) + offset.value
+    return (start + length * char / Math.max(1, local.total)) / total
+  })
   const percent = computed(() => {
-    const total = paragraphs.value.length
-    // 段落锚点当作「章内进度」：第一段是 0%，最后一段是 100%（只有一段就整章算完）
-    const ratio = total > 1 ? anchorIndex.value / (total - 1) : total === 1 ? 1 : 0
-    return percentAt(span.value, chapterIndex.value, ratio)
+    // 保留末章最后一个短段落的完读提示，长段按实际字符位置显示。
+    const last = paragraphs.value.length - 1
+    if (!hasNext.value && last >= 0 && anchorIndex.value === last &&
+        paragraphs.value[last].length <= 40) return 100
+    return Math.round(fraction.value * 100)
   })
   const chapterLabel = computed(() =>
     positionLabel(chapterIndex.value, chapters.value.length, percent.value),
@@ -393,7 +419,7 @@ export function useReader(options: UseReaderOptions = {}) {
     hasPrev,
     hasNext,
     chapterLabel,
-    percent,
+    percent, fraction, preview,
     encoding,
     encodingLabel,
     canSwitchEncoding,
