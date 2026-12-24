@@ -182,8 +182,55 @@ function flushPosition(): void {
   viewport?.syncPosition()
 }
 
+const speed = ref(40)
+const running = ref(false)
+let frame = 0
+
+function stopScroll() {
+  running.value = false
+  cancelAnimationFrame(frame)
+}
+
+function pauseScroll() {
+  if (!running.value) return
+  stopScroll()
+  flushPosition()
+}
+
+function manualInput(event: Event) {
+  if (event.target instanceof Element && event.target.closest('.auto-scroll')) {
+    if (!(event instanceof KeyboardEvent) || event.target instanceof HTMLInputElement ||
+        event.key === 'Enter' || event.key === ' ') return
+  }
+  pauseScroll()
+}
+
+const blocked = computed(() => status.value !== 'reading' || !!sheet.value ||
+  tocOpen.value || settingsOpen.value || dragging.value)
+watch(blocked, value => { if (value) pauseScroll() }, { flush: 'sync' })
+// 跳转已经设置了新位置，此时不能再把旧 DOM 的位置写回。
+watch([revision, book, scrollEl], stopScroll, { flush: 'sync' })
+
+function toggleScroll() {
+  if (running.value) return pauseScroll()
+  if (blocked.value || document.hidden || !viewport) return
+  running.value = true
+  let previous = performance.now()
+  function tick(now: number) {
+    if (!running.value) return
+    const elapsed = Math.max(0, now - previous)
+    previous = now
+    if (!viewport?.advance(elapsed / 1000, speed.value)) return stopScroll()
+    frame = requestAnimationFrame(tick)
+  }
+  frame = requestAnimationFrame(tick)
+}
+
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'hidden') flushPosition()
+  if (document.visibilityState === 'hidden') {
+    stopScroll()
+    flushPosition()
+  }
 }
 
 watch([() => book.value?.id, revision], async () => {
@@ -390,6 +437,8 @@ function runAction(id: ShortcutActionId): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.target instanceof Element && event.target.closest('.auto-scroll') &&
+      ['Enter', ' '].includes(event.key)) return
   if (archiveBusy.value) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
@@ -448,6 +497,12 @@ onMounted(() => {
   stopSystemTheme = watchSystemTheme((dark) => {
     systemDark.value = dark
   })
+  window.addEventListener('pointerdown', manualInput, true)
+  window.addEventListener('click', manualInput, true)
+  window.addEventListener('keydown', manualInput, true)
+  window.addEventListener('wheel', pauseScroll, true)
+  window.addEventListener('pagehide', pauseScroll, true)
+  window.addEventListener('blur', pauseScroll)
   window.addEventListener('beforeunload', flushPosition)
   window.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -457,6 +512,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopSystemTheme()
   viewport?.destroy()
+  stopScroll()
+  window.removeEventListener('pointerdown', manualInput, true)
+  window.removeEventListener('click', manualInput, true)
+  window.removeEventListener('keydown', manualInput, true)
+  window.removeEventListener('wheel', pauseScroll, true)
+  window.removeEventListener('pagehide', pauseScroll, true)
+  window.removeEventListener('blur', pauseScroll)
   window.removeEventListener('beforeunload', flushPosition)
   window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -596,6 +658,14 @@ onBeforeUnmount(() => {
               <button class="history" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
             </template>
             <span class="pos">{{ chapterLabel }}</span>
+            <div class="auto-scroll">
+              <button class="nav" :disabled="blocked" @click="toggleScroll">
+                {{ running ? '暂停滚动' : '自动滚动' }}
+              </button>
+              <input v-model.number="speed" type="range" min="5" max="150" step="5"
+                aria-label="滚动速度" :aria-valuetext="speed + ' 像素每秒'" />
+              <span>{{ speed }} px/s</span>
+            </div>
             <span class="keys">{{ keysHint }}</span>
             <span v-if="notice" class="notice">⚠ {{ notice }}</span>
           </footer>
@@ -903,6 +973,14 @@ button {
   font-size: 0.9em;
 }
 
+.auto-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.auto-scroll input { width: 88px; accent-color: var(--accent); }
+.auto-scroll span { width: 52px; }
 .status {
   flex: none;
   display: flex;
@@ -1021,7 +1099,7 @@ button {
 .welcome { display: flex; justify-content: center; background: var(--panel); }
 .history { color: var(--accent); border: 0; background: transparent; cursor: pointer; padding: 3px 9px; }
 .history:disabled { opacity: .4; }
-.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 42px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
+.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 76px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
 .bar button { white-space: nowrap; }
 @media (max-width: 840px) {
   .bar { gap: 4px; padding: 6px; flex-wrap: wrap; }
