@@ -81,3 +81,25 @@ export function clearStorage(): void {
   if (store) store.clear()
   else fallback.clear()
 }
+
+type LayoutKind = 'books' | 'presets'
+
+export function loadLayouts(kind: LayoutKind): Map<string, ReadingSettings> {
+  const result = new Map<string, ReadingSettings>()
+  try {
+    const rows = JSON.parse(readItem(PREFIX + kind) ?? '[]')
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() &&
+            row[1] && typeof row[1] === 'object' && !Array.isArray(row[1])) {
+          result.set(row[0], normalizeSettings(row[1]))
+        }
+      }
+    }
+  } catch { /* 损坏的排版记录不影响全局设置 */ }
+  return result
+}
+
+export function saveLayouts(kind: LayoutKind, layouts: Map<string, ReadingSettings>) {
+  writeItem(PREFIX + kind, JSON.stringify([...layouts]))
+}

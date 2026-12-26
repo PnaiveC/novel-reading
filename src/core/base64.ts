@@ -33,22 +33,20 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(text: string): Uint8Array {
-  const codes: number[] = []
+  // 直接填入目标数组，避免大书恢复时再分配一个逐字符的 JS 数字数组。
+  const bytes = new Uint8Array(Math.floor(text.length * 3 / 4))
+  let at = 0
+  let bits = 0
+  let buffer = 0
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
-    if (code >= 128) continue
-    const value = DECODE[code]
-    if (value >= 0) codes.push(value)
+    if (code >= 128 || DECODE[code] < 0) continue
+    buffer = (buffer << 6) | DECODE[code]
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      bytes[at++] = buffer >>> bits
+    }
   }
-
-  const bytes = new Uint8Array(Math.floor((codes.length * 3) / 4))
-  let at = 0
-  for (let i = 0; i < codes.length; i += 4) {
-    const quad =
-      (codes[i] << 18) | ((codes[i + 1] ?? 0) << 12) | ((codes[i + 2] ?? 0) << 6) | (codes[i + 3] ?? 0)
-    if (at < bytes.length) bytes[at++] = (quad >> 16) & 0xff
-    if (at < bytes.length) bytes[at++] = (quad >> 8) & 0xff
-    if (at < bytes.length) bytes[at++] = quad & 0xff
-  }
-  return bytes
+  return bytes.subarray(0, at)
 }

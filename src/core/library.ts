@@ -13,7 +13,21 @@ export type { StoredBook }
 export { StorageFullError }
 
 /** 读到哪儿（A4）：章节 + 段落锚点，外加最近打开列表要显示的两项 */
+export interface Snapshot {
+  chapterIndex: number
+  paragraphIndex: number
+  offset?: number
+  updatedAt: number
+}
+export const MAX_SNAPSHOTS = 30
+export function validSnapshot(p: Snapshot) {
+  return p && [p.chapterIndex, p.paragraphIndex, p.updatedAt, p.offset ?? 0]
+    .every(n => Number.isSafeInteger(n) && n >= 0)
+}
+
 export interface ReadingProgress {
+  offset?: number
+  snapshots?: Snapshot[]
   chapterIndex: number
   /** 章节内段落锚点：重开后位置误差不超过一屏 */
   paragraphIndex: number
@@ -40,6 +54,8 @@ export interface BookSummary {
  * 列表一行带上进度，调用方不必知道东西存在哪。
  */
 export interface Library {
+  storageKind(): Promise<LocalBackend['kind']>
+  insertBook(book: StoredBook, progress: ReadingProgress | null, bookmarks: Bookmark[]): Promise<boolean>
   saveBook(book: StoredBook): Promise<void>
   getBook(id: string): Promise<StoredBook | null>
   getLastBook(): Promise<StoredBook | null>
@@ -126,6 +142,8 @@ function parseProgress(raw: string | null): ReadingProgress | null {
     if (typeof data.chapterIndex !== 'number') return null
     return {
       chapterIndex: data.chapterIndex,
+      ...(data.offset && validSnapshot(data) ? { offset: data.offset } : {}),
+      ...(Array.isArray(data.snapshots) ? { snapshots: data.snapshots.filter(validSnapshot).slice(0, MAX_SNAPSHOTS) } : {}),
       // v1 只记到章节，回填成第 0 段
       paragraphIndex: typeof data.paragraphIndex === 'number' ? data.paragraphIndex : 0,
       updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
@@ -292,6 +310,15 @@ export function createLibrary(options: LibraryOptions = {}): Library {
   }
 
   return {
+    storageKind: async () => (await pick()).kind,
+    async insertBook(book, progress, bookmarks) {
+      const rows: [string, string][] = [
+        [indexKey(book.id), JSON.stringify(summarize(book))],
+        [bookmarksKey(book.id), JSON.stringify(bookmarks)],
+      ]
+      rows.push([progressKey(book.id), JSON.stringify(progress)])
+      return (await pick()).insert(book, rows)
+    },
     saveBook,
     getBook,
     getLastBook,

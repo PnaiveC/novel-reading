@@ -73,6 +73,7 @@ export interface ParagraphBox {
 }
 
 export interface ReadingPosition {
+  offset?: number
   chapterIndex: number
   paragraphIndex: number
 }
@@ -85,12 +86,20 @@ export function visiblePosition(
   boxes: readonly ParagraphBox[],
   viewportTop: number,
 ): ReadingPosition | null {
-  if (!boxes.length) return null
-  for (const box of boxes) {
-    if (box.bottom > viewportTop) {
-      return { chapterIndex: box.chapterIndex, paragraphIndex: box.paragraphIndex }
-    }
+  const index = firstVisible(boxes.length, i => boxes[i].bottom, viewportTop)
+  if (index < 0) return null
+  const { chapterIndex, paragraphIndex } = boxes[index]
+  return { chapterIndex, paragraphIndex }
+}
+
+/** 段落在单列中按底边递增。按需测量，避免一次滚动读取几千个 DOMRect。 */
+export function firstVisible(length: number, bottom: (index: number) => number, top: number) {
+  let left = 0
+  let right = length
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2)
+    if (bottom(middle) > top) right = middle
+    else left = middle + 1
   }
-  const last = boxes[boxes.length - 1]!
-  return { chapterIndex: last.chapterIndex, paragraphIndex: last.paragraphIndex }
+  return Math.min(left, length - 1)
 }

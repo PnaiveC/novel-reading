@@ -36,3 +36,40 @@ describe('normalizeSettings（B4）', () => {
     expect(normalizeSettings({ paragraphSpacing: 0.33333 }).paragraphSpacing).toBe(0.33)
   })
 })
+
+import { ref } from 'vue'
+import { useSettings } from '../../src/composables/useSettings'
+import { clearStorage } from '../../src/core/storage'
+
+it('按书隔离，预设跨书复用，刷新后仍可切回全局', () => {
+  clearStorage()
+  const id = ref('甲')
+  const open = () => useSettings(() => id.value)
+  const ui = open()
+  ui.update({ fontSize: 21 })
+  ui.setIndividual(true)
+  const colors = { background: '#f2eeee', text: '#123456' }
+  ui.update({ colors, indent: 0, maxWidth: 40, paragraphSpacing: 1, lineHeight: 2, fontFamily: 'kai' })
+  ui.savePreset(' 纸书 ')
+  const snapshot = ui.settings.value
+  id.value = '乙'
+  expect(ui.settings.value.colors).toBeUndefined()
+  ui.update({ fontSize: 25 })
+  ui.setIndividual(true)
+  ui.replace(ui.presets.value.get('纸书')!)
+  expect(ui.settings.value).toEqual(snapshot)
+  ui.reset()
+  expect(ui.settings.value).toEqual(DEFAULT_SETTINGS)
+  id.value = '甲'
+  const restored = open()
+  expect(restored.settings.value).toEqual(snapshot)
+  expect(restored.presets.value.get('纸书')).toEqual(snapshot)
+  restored.removePreset('纸书')
+  restored.setIndividual(false)
+  expect(open().settings.value.fontSize).toBe(25)
+  expect(open().presets.value.size).toBe(0)
+})
+
+it('拒绝非法配色', () => {
+  expect(normalizeSettings({colors: {background: 'url(x)', text: '#ffffff'}}).colors).toBeUndefined()
+})

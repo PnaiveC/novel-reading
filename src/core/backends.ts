@@ -39,6 +39,9 @@ export interface KeyValueStore {
 }
 
 export interface LocalBackend {
+  kind: 'memory' | 'localStorage' | 'IndexedDB'
+  /** 只新增，正文和随书数据共同写入。已有任一键时保留本地版本。 */
+  insert(book: StoredBook, meta: [string, string][]): Promise<boolean>
   books: BookStore
   values: KeyValueStore
   /** 关掉底层连接（只有 IndexedDB 需要；没接上的连接得自己关，免得握着库不放） */
@@ -87,6 +90,13 @@ export function createMemoryBackend(): LocalBackend {
   const books = new Map<string, StoredBook>()
   const values = new Map<string, string>()
   return {
+    kind: 'memory',
+    async insert(book, meta) {
+      if (books.has(book.id) || meta.some(([key]) => values.has(key))) return false
+      books.set(book.id, copyBook(book))
+      for (const [key, value] of meta) values.set(key, value)
+      return true
+    },
     close: () => undefined,
     books: {
       put: async (book) => {
@@ -144,6 +154,22 @@ export function createLocalStorageBackend(storage: Storage): LocalBackend {
   }
 
   return {
+    kind: 'localStorage',
+    async insert(book, meta) {
+      const rows: [string, string][] = [[`book:${book.id}`, serializeBook(book)], ...meta]
+      if (rows.some(([key]) => storage.getItem(fullKey(key)) !== null)) return false
+      const written: string[] = []
+      try {
+        for (const [key, value] of rows) {
+          write(key, value)
+          written.push(key)
+        }
+        return true
+      } catch (error) {
+        for (const key of written) storage.removeItem(fullKey(key))
+        throw error
+      }
+    },
     close: () => undefined,
     books: {
       put: async (book) => write(`book:${book.id}`, serializeBook(book)),
@@ -183,7 +209,6 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
 function transactionDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB 事务失败'))
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB 事务中止'))
   })
 }
@@ -231,6 +256,20 @@ export async function openIndexedDbBackend(
     await transactionDone(tx)
   }
   return {
+    kind: 'IndexedDB',
+    async insert(book, meta) {
+      const tx = db.transaction([BOOKS, META], 'readwrite')
+      const done = transactionDone(tx)
+      tx.objectStore(BOOKS).add(book)
+      for (const [key, value] of meta) tx.objectStore(META).add({ key, value })
+      try {
+        await done
+        return true
+      } catch (error) {
+        if (tx.error?.name === 'ConstraintError') return false
+        throw error
+      }
+    },
     close: () => db.close(),
     books: {
       put: async (book) => {
