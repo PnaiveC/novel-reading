@@ -4,7 +4,7 @@ import { createLibrary } from '../../src/core/library'
 import { loadBookFromBytes } from '../../src/core/book'
 import { makeBookmark } from '../../src/core/bookmarks'
 import { DEFAULT_SETTINGS } from '../../src/core/settings'
-import { exportArchive, parseArchive, restoreArchive } from '../../src/core/archive'
+import { compareArchive, exportArchive, parseArchive, restoreArchive } from '../../src/core/archive'
 import { memoryStorage } from '../helpers/fakes'
 
 const source = createLibrary({ indexedDb: null, storage: null })
@@ -76,4 +76,19 @@ it('旧备份可读，非法段内位置和过量快照不能导入', async () =
   expect(() => parseArchive(JSON.stringify(data))).toThrow()
   data.items[0].progress = { ...progress, snapshots: Array(31).fill(progress) }
   expect(() => parseArchive(JSON.stringify(data))).toThrow()
+})
+
+it('恢复预览按文件区分同名书，比较段落和书签位置，不写库', async () => {
+  const library = createLibrary({ indexedDb: null, storage: null })
+  const { items } = parseArchive(await archive())
+  const local = { ...progress, paragraphIndex: 0, updatedAt: 10 }
+  const localMarks = [makeBookmark({ ...local, createdAt: 10 })]
+  await library.insertBook(book, local, localMarks)
+  const other = { ...items[0], book: { ...book, id: 'different' } }
+  const report = await compareArchive(library, [...items, other])
+  expect(report.added).toBe(1)
+  expect(report.conflicts).toMatchObject([{ local, backup: progress, localOnly: 1, backupOnly: 1, shared: 0 }])
+  expect(await library.loadProgress(book.id)).toEqual(local)
+  expect(await library.loadBookmarks(book.id)).toEqual(localMarks)
+  expect(await library.listBooks()).toHaveLength(1)
 })

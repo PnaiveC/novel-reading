@@ -86,3 +86,22 @@ export async function restoreArchive(library: Library, items: Item[]) {
   }
   return { added, skipped }
 }
+
+/** 只比较文件 ID，不按书名推断同一本书。预览不读取正文，也不写入书库。 */
+export async function compareArchive(library: Library, items: Item[]) {
+  const local = new Map((await library.listBooks()).map(row => [row.id, row]))
+  const conflicts = []
+  for (const item of items) {
+    const row = local.get(item.book.id)
+    if (!row) continue
+    const marks = await library.loadBookmarks(row.id)
+    const localIds = new Set(marks.map(mark => mark.id))
+    const shared = item.bookmarks.filter(mark => localIds.has(mark.id)).length
+    conflicts.push({
+      id: row.id, name: row.name, backupName: item.book.name,
+      local: row.progress ?? null, backup: item.progress,
+      localOnly: marks.length - shared, backupOnly: item.bookmarks.length - shared, shared,
+    })
+  }
+  return { added: items.length - conflicts.length, conflicts }
+}
