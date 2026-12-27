@@ -36,12 +36,12 @@ export function sourceStamp(root: string): string {
     const full = join(root, file)
     if (existsSync(full)) files.push(full)
   }
-  files.sort()
+  files.sort((a, b) => a.replace(/\\/g, '/') < b.replace(/\\/g, '/') ? -1 : 1)
   const hash = createHash('sha256')
   for (const file of files) {
     hash.update(relative(root, file).replace(/\\/g, '/'))
     hash.update('\0')
-    hash.update(readFileSync(file))
+    hash.update(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'))
     hash.update('\0')
   }
   return hash.digest('hex').slice(0, 16)

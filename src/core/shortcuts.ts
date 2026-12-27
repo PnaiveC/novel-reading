@@ -12,6 +12,7 @@ export type ShortcutActionId =
   | 'recent'
   | 'theme'
   | 'immersive'
+  | 'search'
 
 export interface ShortcutAction {
   id: ShortcutActionId
@@ -37,6 +38,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: 'recent', label: '最近打开', group: 'panel', keys: ['r'] },
   { id: 'theme', label: '切换主题', group: 'panel', keys: ['t'] },
   { id: 'immersive', label: '沉浸模式', group: 'panel', keys: ['m'] },
+  { id: 'search', label: '搜索与回顾', group: 'panel', keys: ['f'] },
 ]
 
 const KEY_LABELS: Record<string, string> = {

@@ -79,6 +79,19 @@ beforeEach(() => {
 })
 
 describe('目录（B3）', () => {
+  it('隐藏后文时标题和筛选均不泄露，按序号仍可定位', async () => {
+    const wrapper = await mountApp()
+    await pressKey('d')
+    await wrapper.get('.filters input[type=checkbox]').setValue(true)
+    expect(loadUiPrefs().hideFuture).toBe(true)
+    expect(wrapper.get('.toc').html()).not.toContain('重逢')
+    await wrapper.get('.filters input[type=search]').setValue('重逢')
+    expect(wrapper.findAll('.toc-item')).toHaveLength(0)
+    await wrapper.get('.filters input[type=search]').setValue('2')
+    await wrapper.get('.toc-item').trigger('click')
+    expect(wrapper.get('.chapter-name').text()).toContain('重逢')
+  })
+
   it('列出全部章节、当前章高亮，点第 3 章直接到位', async () => {
     const wrapper = await mountApp()
     expect(wrapper.find('.toc').exists()).toBe(false)
@@ -474,6 +487,15 @@ describe('连续阅读（C4）', () => {
 })
 
 describe('最近打开列表（C5）', () => {
+  it('误拖 JSON 打开恢复入口，不作为小说写入', async () => {
+    const wrapper = await mountApp()
+    const before = await readerLibrary().listBooks()
+    await wrapper.get('.app').trigger('drop', { dataTransfer: { files: [new File(['{}'], '备份.json')] } })
+    await flushPromises()
+    expect(wrapper.get('.recent').text()).toContain('恢复备份')
+    expect(await readerLibrary().listBooks()).toEqual(before)
+  })
+
   const OTHER_NOVEL = ['第一章 另一本', '别的正文。', '', '第二章 结束', '收尾。'].join('\n')
 
   async function mountTwoBooks() {
@@ -545,17 +567,27 @@ describe('最近打开列表（C5）', () => {
     await flushPromises()
 
     await rowOf(wrapper, '另一本.txt').find('.del').trigger('click')
+    expect(await library.getBook(idB)).not.toBeNull()
+    await buttonByText(wrapper, '取消').trigger('click')
+    await rowOf(wrapper, '另一本.txt').find('.del').trigger('click')
+    await buttonByText(wrapper, '确认删除').trigger('click')
     await flushPromises()
     expect(await library.getBook(idB)).toBeNull()
     expect(rowOf(wrapper, '长篇.txt').text()).toContain('长篇.txt')
     expect(wrapper.findAll('.recent .row')).toHaveLength(1)
 
     await rowOf(wrapper, '长篇.txt').find('.del').trigger('click')
+    await buttonByText(wrapper, '确认删除').trigger('click')
     await flushPromises()
     expect(await library.listBooks()).toEqual([])
     expect(await library.getBook(idA)).toBeNull()
     expect(wrapper.find('.chapter-name').text()).toBe('第一章 初见')
     expect(wrapper.find('.toast-float').text()).toContain('已从本机删掉')
+    await pressKey('Escape')
+    await pressKey('ArrowRight')
+    await pressKey('a')
+    expect(await library.loadBookmarks(idA)).toEqual([])
+    expect(await library.loadProgress(idA)).toBeNull()
   })
 })
 
@@ -671,4 +703,26 @@ describe('书签（C7）', () => {
     expect(wrapper.find('.bookmarks .row').text()).toContain('第一章 初见')
     expect(await library.loadBookmarks(stored.id)).toHaveLength(1)
   })
+})
+
+it('离开七天后回顾只显示进度前原文，跳转可后退、前进和 Esc 返回', async () => {
+  const id = computeBookId(encoder.encode(TOC_NOVEL))
+  await readerLibrary().saveProgress(id, {chapterIndex: 3, paragraphIndex: 0, updatedAt: Date.now() - 8*86400000})
+  const wrapper = await mountApp()
+  expect(wrapper.get('.welcome').text()).toContain('8 天')
+  await buttonByText(wrapper, '已离开 8 天 · 回顾前文').trigger('click')
+  const recap = wrapper.get('.recap')
+  expect(recap.text()).toContain('正文三')
+  expect(recap.text()).not.toContain('正文四')
+  expect(recap.text()).not.toContain('第五章')
+  await buttonByText(wrapper, '第一章 初见').trigger('click')
+  await pressKey('ArrowRight')
+  expect(wrapper.get('.chapter-name').text()).toContain('第二章')
+  await wrapper.get('[aria-label="后退"]').trigger('click')
+  expect(wrapper.get('.chapter-name').text()).toContain('第一章')
+  await wrapper.get('[aria-label="前进"]').trigger('click')
+  await pressKey('Escape')
+  expect(wrapper.get('.chapter-name').text()).toContain('第四章')
+  expect(wrapper.find('.return').exists()).toBe(false)
+  wrapper.unmount()
 })

@@ -1,3 +1,5 @@
+import { precedes, type Location } from '../core/search'
+import { MAX_SNAPSHOTS, type Snapshot } from '../core/library'
 import { computed, ref } from 'vue'
 import { bookFromText, computeBookId, loadBookFromBytes, type LoadedBook } from '../core/book'
 import { ENCODING_LABELS, looksGarbled, type Encoding } from '../core/encoding'
@@ -9,8 +11,9 @@ import {
   type StoredBook,
 } from '../core/library'
 import { createNoticeBoard, type NoticeBoard } from '../core/notice'
+import { inheritSerial, type UpdateOffer } from '../core/serial'
 import { splitParagraphs } from '../core/paragraphs'
-import { computeBookSpan, percentAt, positionLabel } from '../core/position'
+import { computeBookSpan, paragraphSpan, seekPosition, positionLabel, type BookSpan } from '../core/position'
 
 export type ReaderStatus = 'empty' | 'loading' | 'reading' | 'error'
 
@@ -22,6 +25,7 @@ export interface OpenableFile {
 }
 
 export interface UseReaderOptions {
+  confirmUpdate?: (offer: UpdateOffer) => boolean
   library?: Library
   now?: () => number
   /** 「刚发生了什么」的记账处（N4）：状况报给它，别自己开一条通道 */
@@ -49,6 +53,7 @@ export function useReader(options: UseReaderOptions = {}) {
   const notices = options.notices ?? createNoticeBoard()
 
   const status = ref<ReaderStatus>('empty')
+  const removed = ref(false)
   const errorMessage = ref('')
   const book = ref<LoadedBook | null>(null)
   const chapterIndex = ref(0)
@@ -61,7 +66,30 @@ export function useReader(options: UseReaderOptions = {}) {
   const revision = ref(0)
   let stored: StoredBook | null = null
   /** 用户真实待过的位置：换编码重排章节时用它还原，别被换坏的解码结果顶掉 */
-  let anchorMemory: { chapterIndex: number; paragraphIndex: number } | null = null
+  let anchorMemory: Location | null = null
+  const offset = ref(0)
+  const current = computed<Location>(() => ({
+    chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value,
+    ...(offset.value ? { offset: offset.value } : {}),
+  }))
+  const frozen = ref<Location | null>(null)
+  const reviewing = computed(() => !!frozen.value)
+  const main = computed(() => frozen.value ?? current.value)
+  const searchLimit = computed(() => precedes(current.value, main.value) ? current.value : main.value)
+  const snapshots = ref<Snapshot[]>([])
+  const daysAway = ref(0)
+  let lastSaved: Snapshot | null = null
+  const past = ref<Location[]>([])
+  const future = ref<Location[]>([])
+
+  function resetNavigation(progress: ReadingProgress | null) {
+    frozen.value = null
+    past.value = []
+    future.value = []
+    snapshots.value = progress?.snapshots ?? []
+    lastSaved = progress ? { ...current.value, updatedAt: progress.updatedAt } : null
+    daysAway.value = progress?.updatedAt ? Math.max(0, Math.floor((now() - progress.updatedAt) / 86400000)) : 0
+  }
 
   const chapters = computed(() => book.value?.chapters ?? [])
   const chapter = computed(() => chapters.value[chapterIndex.value] ?? null)
@@ -69,21 +97,55 @@ export function useReader(options: UseReaderOptions = {}) {
    * C4 连续阅读要一次渲染好几章，段落按章切好缓存在这儿；
    * 只依赖书与编码（revision），滚动、改字号都不会重切。
    */
-  const chapterParagraphs = computed(() => chapters.value.map((item) => splitParagraphs(item.content)))
-  const paragraphs = computed(() => chapterParagraphs.value[chapterIndex.value] ?? [])
+  const cache = new WeakMap<LoadedBook['chapters'][number], string[]>()
   function paragraphsOf(index: number): string[] {
-    return chapterParagraphs.value[index] ?? []
+    const chapter = chapters.value[index]
+    if (!chapter) return []
+    let lines = cache.get(chapter)
+    if (!lines) {
+      lines = splitParagraphs(chapter.content)
+      cache.set(chapter, lines)
+    }
+    return lines
   }
+  const paragraphs = computed(() => paragraphsOf(chapterIndex.value))
+  const chapterParagraphs = computed(() => chapters.value.map((_, i) => paragraphsOf(i)))
   const hasPrev = computed(() => chapterIndex.value > 0)
   const hasNext = computed(() => chapterIndex.value < chapters.value.length - 1)
   const encoding = computed<Encoding>(() => book.value?.encoding ?? 'utf-8')
   const canSwitchEncoding = computed(() => Boolean(rawBytes.value?.length))
   const span = computed(() => computeBookSpan(chapters.value))
+  const spans = new WeakMap<string[], BookSpan>()
+  function spanOf(index: number) {
+    const lines = paragraphsOf(index)
+    let result = spans.get(lines)
+    if (!result) {
+      result = paragraphSpan(lines)
+      spans.set(lines, result)
+    }
+    return result
+  }
+
+  function preview(fraction: number) {
+    return seekPosition(span.value, fraction, spanOf)
+  }
+
+  const fraction = computed(() => {
+    const { offsets, total } = span.value
+    if (!total) return 0
+    const i = chapterIndex.value
+    const start = offsets[i]
+    const length = (offsets[i + 1] ?? total) - start
+    const local = spanOf(i)
+    const char = (local.offsets[anchorIndex.value] ?? 0) + offset.value
+    return (start + length * char / Math.max(1, local.total)) / total
+  })
   const percent = computed(() => {
-    const total = paragraphs.value.length
-    // 段落锚点当作「章内进度」：第一段是 0%，最后一段是 100%（只有一段就整章算完）
-    const ratio = total > 1 ? anchorIndex.value / (total - 1) : total === 1 ? 1 : 0
-    return percentAt(span.value, chapterIndex.value, ratio)
+    // 保留末章最后一个短段落的完读提示，长段按实际字符位置显示。
+    const last = paragraphs.value.length - 1
+    if (!hasNext.value && last >= 0 && anchorIndex.value === last &&
+        paragraphs.value[last].length <= 40) return 100
+    return Math.round(fraction.value * 100)
   })
   const chapterLabel = computed(() =>
     positionLabel(chapterIndex.value, chapters.value.length, percent.value),
@@ -100,6 +162,7 @@ export function useReader(options: UseReaderOptions = {}) {
       splitParagraphs(loaded.chapters[chapterIndex.value]?.content ?? '').length - 1,
     )
     anchorIndex.value = progress ? Math.min(Math.max(progress.paragraphIndex, 0), maxParagraph) : 0
+    offset.value = Math.min(progress?.offset ?? 0, paragraphs.value[anchorIndex.value]?.length ?? 0)
     status.value = 'reading'
     errorMessage.value = ''
     revision.value++
@@ -111,6 +174,7 @@ export function useReader(options: UseReaderOptions = {}) {
 
   /** 把这本书存到本机（A3）；存不下不致命，本次照读——返回该说的话，交给记账处 */
   async function remember(loaded: LoadedBook): Promise<string | null> {
+    if (removed.value) return '本书已从书库删除，这次阅读不再保存。'
     const previous = stored
     try {
       const stamp = now()
@@ -128,7 +192,7 @@ export function useReader(options: UseReaderOptions = {}) {
       await library.saveBook(record)
       await library.setLastBook(loaded.id)
       stored = record
-      return null
+      return (await library.storageKind()) === 'memory' ? '浏览器存储不可用，关闭后会丢失，请及时备份。' : null
     } catch (error) {
       const reason = error instanceof StorageFullError ? error.message : messageOf(error)
       return `本书没能存到本机（${reason}），这次照常读，下次打开需要重新选文件。`
@@ -144,11 +208,18 @@ export function useReader(options: UseReaderOptions = {}) {
       const previous = await library.getBook(computeBookId(bytes)).catch(() => null)
       // 上次手动选过编码就沿用（B1），别再让自动识别顶掉用户的选择
       const loaded = loadBookFromBytes(file.name, bytes, previous?.encodingLocked ? previous.encoding : undefined)
+      if (!previous && options.confirmUpdate) {
+        const inherited = await inheritSerial(library, loaded, book.value?.id, options.confirmUpdate, now())
+        if (inherited) notices.flash('已继承进度和书签，旧版仍在最近打开中')
+      }
       rawBytes.value = bytes
       encodingLocked.value = Boolean(previous?.encodingLocked)
+      removed.value = false
       stored = previous
-      show(loaded, await progressOf(loaded))
-      anchorMemory = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
+      const progress = await progressOf(loaded)
+      show(loaded, progress)
+      resetNavigation(progress)
+      anchorMemory = current.value
       const failure = await remember(loaded)
       notices.setNotice(
         conditions(
@@ -164,14 +235,17 @@ export function useReader(options: UseReaderOptions = {}) {
 
   /** 从本机取出的一本书上屏（C5 换书与 A3 自动回到上次那本共用这条） */
   async function loadStored(record: StoredBook): Promise<void> {
+    removed.value = false
     stored = record
     rawBytes.value = record.bytes?.length ? record.bytes : null
     encodingLocked.value = Boolean(record.encodingLocked)
     const loaded = record.bytes?.length
       ? loadBookFromBytes(record.name, record.bytes, record.encoding)
       : bookFromText(record)
-    show(loaded, await progressOf(loaded))
-    anchorMemory = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
+    const progress = await progressOf(loaded)
+    show(loaded, progress)
+    resetNavigation(progress)
+    anchorMemory = current.value
     // 重开这本书，视作一次打开，让「最近」顺序保持正确
     notices.setNotice(await remember(loaded))
   }
@@ -211,13 +285,13 @@ export function useReader(options: UseReaderOptions = {}) {
    */
   async function setEncoding(next: Encoding): Promise<void> {
     const bytes = rawBytes.value
-    const current = book.value
-    if (!bytes?.length || !current || current.encoding === next) return
+    const active = book.value
+    if (!bytes?.length || !active || active.encoding === next) return
     const memory = anchorMemory ?? {
       chapterIndex: chapterIndex.value,
       paragraphIndex: anchorIndex.value,
     }
-    const loaded = loadBookFromBytes(current.name, bytes, next)
+    const loaded = loadBookFromBytes(active.name, bytes, next)
     encodingLocked.value = true
     show(loaded, { ...memory, updatedAt: now() })
     const failure = await remember(loaded)
@@ -229,51 +303,83 @@ export function useReader(options: UseReaderOptions = {}) {
   /** A4：记住当前章节与段落锚点 */
   function rememberPosition(paragraphIndex: number): void {
     if (!book.value) return
+    offset.value = 0
     anchorIndex.value = Math.max(0, Math.floor(paragraphIndex))
-    anchorMemory = { chapterIndex: chapterIndex.value, paragraphIndex: anchorIndex.value }
+    anchorMemory = current.value
     persistProgress()
   }
 
   /** 位置写盘：带上章节总数与百分比，C5 的最近打开列表直接显示 */
-  function persistProgress(): void {
-    if (!book.value) return
-    const progress: ReadingProgress = {
-      chapterIndex: chapterIndex.value,
-      paragraphIndex: anchorIndex.value,
-      updatedAt: now(),
-      chapterCount: chapters.value.length,
-      percent: percent.value,
+  function persistProgress(checkpoint = false): void {
+    if (!book.value || removed.value || reviewing.value) return
+    const stamp = now()
+    if (lastSaved && (checkpoint || new Date(lastSaved.updatedAt).toDateString() !== new Date(stamp).toDateString())) {
+      const previous = lastSaved
+      snapshots.value = [previous, ...snapshots.value.filter(p => p.chapterIndex !== previous.chapterIndex ||
+        p.paragraphIndex !== previous.paragraphIndex || p.offset !== previous.offset)].slice(0, MAX_SNAPSHOTS)
     }
-    void library.saveProgress(book.value.id, progress)
+    lastSaved = { ...current.value, updatedAt: stamp }
+    void library.saveProgress(book.value.id, {
+      ...lastSaved, chapterCount: chapters.value.length, percent: percent.value,
+      ...(snapshots.value.length ? { snapshots: snapshots.value } : {}),
+    })
   }
 
-  /**
-   * C4：滚动读出来的位置，只同步状态、不重新落位（界面因此不会被拽回去）。
-   * 和旧位置一样就什么都不做，免得每帧都写盘。
-   */
-  function setPosition(nextChapter: number, nextParagraph: number): void {
+  function setPosition(nextChapter: number, nextParagraph: number, char = 0, checkpoint = false) {
     if (!book.value) return
     const chapter = clampChapter(nextChapter)
     if (chapter === null) return
     const paragraph = clampParagraph(chapter, nextParagraph)
-    if (chapter === chapterIndex.value && paragraph === anchorIndex.value) return
+    const nextOffset = Math.max(0, Math.min(char, paragraphsOf(chapter)[paragraph]?.length ?? 0))
+    if (chapter === chapterIndex.value && paragraph === anchorIndex.value && nextOffset === offset.value) return
     chapterIndex.value = chapter
     anchorIndex.value = paragraph
-    anchorMemory = { chapterIndex: chapter, paragraphIndex: paragraph }
-    persistProgress()
+    offset.value = nextOffset
+    anchorMemory = current.value
+    persistProgress(checkpoint)
   }
 
-  /** 跳章 / 点书签：改位置并让界面重新落位到锚点 */
-  function jumpTo(nextChapter: number, nextParagraph: number): void {
-    if (!book.value) return
-    const chapter = clampChapter(nextChapter)
-    if (chapter === null) return
-    const paragraph = clampParagraph(chapter, nextParagraph)
-    chapterIndex.value = chapter
-    anchorIndex.value = paragraph
-    anchorMemory = { chapterIndex: chapter, paragraphIndex: paragraph }
-    persistProgress()
+  function land(point: Location) {
+    setPosition(point.chapterIndex, point.paragraphIndex, point.offset, Math.abs(point.chapterIndex - chapterIndex.value) > 1)
     revision.value++
+  }
+
+  function jumpTo(chapter: number, paragraph: number, char = 0) {
+    if (!book.value) return
+    past.value = [...past.value.slice(-49), current.value]
+    future.value = []
+    land({ chapterIndex: chapter, paragraphIndex: paragraph, offset: char })
+  }
+
+  function travel(from: Location[], to: Location[]) {
+    const point = from.pop()
+    if (!point) return
+    to.push(current.value)
+    land(point)
+  }
+
+  function review(point: Location) {
+    if (!frozen.value) {
+      frozen.value = current.value
+      past.value = []
+    }
+    jumpTo(point.chapterIndex, point.paragraphIndex, point.offset)
+  }
+
+  function resume() {
+    if (!frozen.value) return
+    land(frozen.value)
+    frozen.value = null
+    past.value = []
+    future.value = []
+  }
+
+  function continueHere() {
+    if (!frozen.value) return
+    frozen.value = null
+    persistProgress(true)
+    past.value = []
+    future.value = []
   }
 
   function clampChapter(index: number): number | null {
@@ -283,7 +389,7 @@ export function useReader(options: UseReaderOptions = {}) {
   }
 
   function clampParagraph(chapter: number, index: number): number {
-    const maxParagraph = Math.max(0, (chapterParagraphs.value[chapter]?.length ?? 1) - 1)
+    const maxParagraph = Math.max(0, (paragraphsOf(chapter).length) - 1)
     return Math.min(Math.max(Math.floor(index), 0), maxParagraph)
   }
 
@@ -293,6 +399,13 @@ export function useReader(options: UseReaderOptions = {}) {
 
   return {
     status,
+    removed,
+    current, offset, main, searchLimit, reviewing, snapshots, daysAway,
+    review, resume, continueHere,
+    canBack: computed(() => past.value.length > 0),
+    canForward: computed(() => future.value.length > 0),
+    back: () => travel(past.value, future.value),
+    forward: () => travel(future.value, past.value),
     errorMessage,
     book,
     chapters,
@@ -306,7 +419,7 @@ export function useReader(options: UseReaderOptions = {}) {
     hasPrev,
     hasNext,
     chapterLabel,
-    percent,
+    percent, fraction, preview,
     encoding,
     encodingLabel,
     canSwitchEncoding,

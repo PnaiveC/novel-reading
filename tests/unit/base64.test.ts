@@ -30,6 +30,7 @@ describe('base64（localStorage 兜底存原始字节用）', () => {
 
   it('空白与非法字符忽略掉', () => {
     expect(Array.from(base64ToBytes('TW\nFu'))).toEqual([0x4d, 0x61, 0x6e])
+    expect(Array.from(base64ToBytes('T💡W#F u'))).toEqual([0x4d, 0x61, 0x6e])
     expect(Array.from(base64ToBytes(''))).toEqual([])
   })
 })

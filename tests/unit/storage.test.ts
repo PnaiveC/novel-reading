@@ -55,7 +55,7 @@ describe('storage：全局偏好', () => {
   it('界面偏好（沉浸模式 / 目录宽度）存得住', () => {
     expect(loadUiPrefs().immersive).toBe(false)
     expect(loadUiPrefs().tocWidth).toBe(260)
-    saveUiPrefs({ immersive: true, tocWidth: 400 })
+    saveUiPrefs({ hideFuture: false, immersive: true, tocWidth: 400 })
     expect(loadUiPrefs().immersive).toBe(true)
     expect(loadUiPrefs().tocWidth).toBe(400)
     window.localStorage.setItem('novel-reading:ui', '{坏 JSON')

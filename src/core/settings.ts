@@ -17,6 +17,7 @@ export interface ReadingSettings {
   fontFamily: FontId
   /** C1 主题：日间 / 护眼 / 夜间 / 跟随系统 */
   theme: ThemeId
+  colors?: { background: string; text: string }
 }
 
 export const FONT_STACKS: Record<FontId, string> = {
@@ -65,6 +66,8 @@ function round(value: number, digits: number): number {
  */
 export function normalizeSettings(input: Partial<ReadingSettings> | null | undefined): ReadingSettings {
   const source = input ?? {}
+  const valid = (value: unknown) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+  const colors = source.colors
   return {
     fontSize: round(clamp(Number(source.fontSize), RANGES.fontSize[0], RANGES.fontSize[1], DEFAULT_SETTINGS.fontSize), 1),
     lineHeight: round(
@@ -83,6 +86,8 @@ export function normalizeSettings(input: Partial<ReadingSettings> | null | undef
     ),
     indent: source.indent === 0 ? 0 : DEFAULT_SETTINGS.indent,
     fontFamily: source.fontFamily && source.fontFamily in FONT_STACKS ? source.fontFamily : DEFAULT_SETTINGS.fontFamily,
+    colors: colors && valid(colors.background) && valid(colors.text)
+      ? { background: colors.background, text: colors.text } : undefined,
     theme: isThemeId(source.theme) ? source.theme : DEFAULT_SETTINGS.theme,
   }
 }

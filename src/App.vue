@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import RecapPanel from './components/RecapPanel.vue'
+import ArchiveTools from './components/ArchiveTools.vue'
 import BookmarkPanel from './components/BookmarkPanel.vue'
 import RecentPanel from './components/RecentPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import ShortcutPanel from './components/ShortcutPanel.vue'
 import TocPanel from './components/TocPanel.vue'
-import { makeBookmark, removeBookmark, upsertBookmark, type Bookmark } from './core/bookmarks'
+import type { Bookmark } from './core/bookmarks'
+import SearchPanel from './components/SearchPanel.vue'
+import type { Location } from './core/search'
+import { useBookmarks } from './composables/useBookmarks'
 import { createLibrary, type BookSummary, type Library } from './core/library'
 import type { Encoding } from './core/encoding'
 import { FONT_STACKS } from './core/settings'
@@ -25,6 +30,13 @@ const library = props.library ?? createLibrary()
 /** N4：「刚发生了什么」只有这一处记账——浮层绑 receipt，状态栏绑 notice */
 const { notice, receipt, flash, board: notices } = useNotices()
 
+const reader = useReader({
+  library, notices,
+  confirmUpdate: ({ from, to, before, after, marks }) => window.confirm(
+    `《${to}》在《${from}》的基础上追加了正文（${before} → ${after} 章）。\n` +
+    `继承进度和 ${marks} 条书签吗？旧版仍会保留。取消将作为新书打开。`,
+  ),
+})
 const {
   status,
   errorMessage,
@@ -32,7 +44,7 @@ const {
   chapters,
   chapter,
   chapterIndex,
-  anchorIndex,
+  anchorIndex, offset, reviewing, daysAway, main, snapshots, canBack, canForward,
   revision,
   hasPrev,
   hasNext,
@@ -41,6 +53,7 @@ const {
   encodingLabel,
   canSwitchEncoding,
   paragraphsOf,
+  chapterParagraphs,
   openFile,
   restoreLastBook,
   openStored,
@@ -49,9 +62,12 @@ const {
   jumpTo,
   nextChapter,
   prevChapter,
-} = useReader({ library, notices })
+} = reader
 
-const { settings, update: updateSettings, reset: resetSettings } = useSettings()
+const {
+  settings, update: updateSettings, reset: resetSettings, individual, setIndividual,
+  presets, savePreset, removePreset, replace: replaceSettings,
+} = useSettings(() => book.value?.id)
 const { bindings: shortcuts, setKey, reset: resetShortcuts, match, hint } = useShortcuts()
 const { prefs, update: updatePrefs, toggleImmersive } = useUiPrefs()
 
@@ -60,9 +76,10 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const tocOpen = ref(false)
 const settingsOpen = ref(false)
-const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | null>(null)
+const sheet = ref<'recent' | 'bookmarks' | 'shortcuts' | 'search' | 'recap' | null>(null)
+const archiveBusy = ref(false)
 const recentBooks = ref<BookSummary[]>([])
-const bookmarks = ref<Bookmark[]>([])
+const { bookmarks, addBookmark, dropBookmark } = useBookmarks(library, reader, flash)
 const systemDark = ref(systemPrefersDark())
 const revealTop = ref(false)
 const revealBottom = ref(false)
@@ -74,10 +91,30 @@ const immersive = computed(() => prefs.value.immersive)
 const barVisible = computed(
   () => !immersive.value || revealTop.value || tocOpen.value || settingsOpen.value || sheet.value !== null,
 )
+const seek = ref<number | null>(null)
+const destination = computed(() => {
+  if (seek.value === null) return null
+  const point = reader.preview(seek.value / 10000)
+  const line = paragraphsOf(point.chapterIndex)[point.paragraphIndex] ?? ''
+  return { ...point, excerpt: line.slice(point.offset, point.offset + 48) }
+})
+
+function cancelSeek() {
+  seek.value = null
+}
+
+function confirmSeek() {
+  const target = destination.value
+  if (!target) return
+  cancelSeek()
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+  jumpTo(target.chapterIndex, target.paragraphIndex, target.offset)
+}
+
 const statusVisible = computed(
   () =>
     !immersive.value ||
-    revealBottom.value ||
+    seek.value !== null || revealBottom.value ||
     sheet.value !== null ||
     Boolean(notice.value) ||
     Boolean(receipt.value),
@@ -139,14 +176,22 @@ watch(
       afterRender: () => nextTick(),
     })
     viewport = instance
+    let width = el.clientWidth
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (width === el.clientWidth) return
+      width = el.clientWidth
+      void instance.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
+    })
+    observer?.observe(el)
     const stopWindow = instance.onWindowChange((next) => {
       windowRange.value = next
     })
     const stopPosition = instance.onPosition((position) => {
-      setPosition(position.chapterIndex, position.paragraphIndex)
+      setPosition(position.chapterIndex, position.paragraphIndex, position.offset)
     })
-    void instance.jumpTo(chapterIndex.value, anchorIndex.value)
+    void instance.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
     onCleanup(() => {
+      observer?.disconnect()
       stopWindow()
       stopPosition()
       instance.destroy()
@@ -160,21 +205,78 @@ function flushPosition(): void {
   viewport?.syncPosition()
 }
 
+const speed = ref(40)
+const running = ref(false)
+let frame = 0
+
+function stopScroll() {
+  running.value = false
+  cancelAnimationFrame(frame)
+}
+
+function pauseScroll() {
+  if (!running.value) return
+  stopScroll()
+  flushPosition()
+}
+
+function manualInput(event: Event) {
+  if (event.type === 'pointerdown') {
+    pausedByTouch = running.value || seek.value !== null
+    if (!(event.target instanceof Element && event.target.closest('.seek'))) cancelSeek()
+  }
+  if (event.type === 'wheel') cancelSeek()
+  if (event.target instanceof Element && event.target.closest('.auto-scroll')) {
+    if (event.type !== 'wheel' && (!(event instanceof KeyboardEvent) || event.target instanceof HTMLInputElement ||
+        event.key === 'Enter' || event.key === ' ')) return
+  }
+  pauseScroll()
+}
+
+const blocked = computed(() => status.value !== 'reading' || !!sheet.value ||
+  tocOpen.value || settingsOpen.value || dragging.value)
+watch([book, revision], cancelSeek)
+watch(blocked, value => {
+  if (value) {
+    pauseScroll()
+    cancelSeek()
+  }
+}, { flush: 'sync' })
+// 跳转已经设置了新位置，此时不能再把旧 DOM 的位置写回。
+watch([revision, book, scrollEl], stopScroll, { flush: 'sync' })
+
+function toggleScroll() {
+  if (running.value) return pauseScroll()
+  if (blocked.value || document.hidden || !viewport) return
+  running.value = true
+  let previous = performance.now()
+  function tick(now: number) {
+    if (!running.value) return
+    const elapsed = Math.max(0, now - previous)
+    previous = now
+    if (!viewport?.advance(elapsed / 1000, speed.value)) return stopScroll()
+    frame = requestAnimationFrame(tick)
+  }
+  frame = requestAnimationFrame(tick)
+}
+
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'hidden') flushPosition()
+  if (document.visibilityState === 'hidden') {
+    cancelSeek()
+    stopScroll()
+    flushPosition()
+  }
 }
 
 watch([() => book.value?.id, revision], async () => {
   if (status.value !== 'reading') return
-  await viewport?.jumpTo(chapterIndex.value, anchorIndex.value)
+  await viewport?.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
 })
 
-watch(
-  () => book.value?.id,
-  async (id) => {
-    bookmarks.value = id ? await library.loadBookmarks(id) : []
-  },
-)
+// 字号、页宽及目录挤压会重排前文，重新对齐到原段落。
+watch(() => Object.values(readerStyle.value).join('|'), () => {
+  if (status.value === 'reading') void viewport?.jumpTo(chapterIndex.value, anchorIndex.value, offset.value)
+}, { flush: 'post' })
 
 watch(chapters, () => {
   const last = Math.max(0, chapters.value.length - 1)
@@ -183,12 +285,13 @@ watch(chapters, () => {
 
 /* ------------------------------------------------------------------ 面板 */
 
-function messageOf(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error)
-}
-
 /** 目录宽度：拖动中只改本地状态，松手才落盘 */
 const tocWidth = ref(prefs.value.tocWidth)
+
+function pickChapter(index: number) {
+  if (window.innerWidth <= 720) tocOpen.value = false
+  jumpTo(index, 0)
+}
 
 function dragToc(width: number): void {
   tocWidth.value = width
@@ -199,10 +302,35 @@ function saveTocWidth(width: number): void {
   updatePrefs({ tocWidth: width })
 }
 
-function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts'): void {
+const searchText = ref('')
+const origin = ref<Location>({ chapterIndex: 0, paragraphIndex: 0 })
+const welcome = ref(false)
+watch([chapterIndex, anchorIndex], () => { welcome.value = false })
+watch(book, () => { welcome.value = daysAway.value >= 7 && !reviewing.value }, { flush: 'post' })
+
+function startSearch() {
+  flushPosition()
+  const selection = window.getSelection()
+  searchText.value = selection?.anchorNode && scrollEl.value?.contains(selection.anchorNode)
+    ? selection.toString().trim().slice(0, 80) : ''
+  origin.value = reader.searchLimit.value
+  openSheet('search')
+}
+
+function visit(point: Location) {
+  welcome.value = false
+  sheet.value = null
+  reader.review(point)
+}
+
+function openSheet(next: 'recent' | 'bookmarks' | 'shortcuts' | 'search' | 'recap'): void {
   if (sheet.value === next) {
     sheet.value = null
     return
+  }
+  if (next === 'recap') {
+    flushPosition()
+    welcome.value = false
   }
   sheet.value = next
   if (next === 'recent') void refreshRecent()
@@ -226,6 +354,7 @@ async function dropBook(id: string): Promise<void> {
   try {
     // 一次删掉这本书的全部足迹：正文 / 索引 / 进度 / 书签 / 上次打开指针
     await library.removeBook(id)
+    if (current) reader.removed.value = true
     await refreshRecent()
     flash(current ? '已从本机删掉这本，本次阅读不受影响，下次打开要重新选文件' : '已从本机删掉这本')
   } catch (error) {
@@ -233,58 +362,14 @@ async function dropBook(id: string): Promise<void> {
   }
 }
 
-async function addBookmark(): Promise<void> {
-  const current = book.value
-  if (!current) {
-    flash('还没有打开的书，书签没加成')
-    return
-  }
-  const text = paragraphsOf(chapterIndex.value)[anchorIndex.value] ?? ''
-  const bookmark = makeBookmark({
-    chapterIndex: chapterIndex.value,
-    paragraphIndex: anchorIndex.value,
-    chapterTitle: chapter.value?.title ?? '',
-    text,
-    createdAt: Date.now(),
-  })
-  const before = bookmarks.value
-  const exists = before.some((item) => item.id === bookmark.id)
-  const next = upsertBookmark(before, bookmark)
-  try {
-    await library.saveBookmarks(current.id, next)
-  } catch (error) {
-    flash(`书签没存下（${messageOf(error)}），换个位置再试试`)
-    return
-  }
-  bookmarks.value = next
-  flash(exists ? '这条书签已经有了 · 已更新时间' : `已加书签 · ${chapter.value?.title ?? ''}`)
-}
-
 function pickBookmark(bookmark: Bookmark): void {
   sheet.value = null
   jumpTo(bookmark.chapterIndex, bookmark.paragraphIndex)
 }
 
-async function dropBookmark(id: string): Promise<void> {
-  const current = book.value
-  if (!current) {
-    flash('还没有打开的书，书签没删掉')
-    return
-  }
-  const next = removeBookmark(bookmarks.value, id)
-  try {
-    await library.saveBookmarks(current.id, next)
-  } catch (error) {
-    flash(`书签没删掉（${messageOf(error)}）`)
-    return
-  }
-  bookmarks.value = next
-  flash('已删掉这条书签')
-}
-
 function cycleTheme(): void {
   const next = nextTheme(settings.value.theme)
-  updateSettings({ theme: next })
+  updateSettings({ theme: next, colors: undefined })
   const label = resolvedTheme.value === 'dark' ? '夜间' : resolvedTheme.value === 'sepia' ? '护眼' : '日间'
   flash(next === 'auto' ? `主题：跟随系统（当前${label}）` : `主题：${label}`)
 }
@@ -308,6 +393,36 @@ function onPointerMove(event: MouseEvent): void {
   const height = window.innerHeight || 0
   revealTop.value = event.clientY <= 64
   revealBottom.value = height > 0 && event.clientY >= height - 56
+}
+
+let pausedByTouch = false
+let tap: PointerEvent | null = null
+const interactive = 'a,button,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"],[tabindex]'
+
+function protectedTarget(event: PointerEvent) {
+  return (event.target instanceof Element && event.target.closest(interactive)) ||
+    window.getSelection()?.toString() || blocked.value
+}
+
+function beginTap(event: PointerEvent) {
+  tap = event.pointerType === 'touch' && event.isPrimary && !pausedByTouch &&
+    !protectedTarget(event) ? event : null
+}
+
+function trackTap(event: PointerEvent) {
+  if (tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) > 10) tap = null
+}
+
+function finishTap(event: PointerEvent) {
+  trackTap(event)
+  const start = tap
+  tap = null
+  if (!start || start.pointerId !== event.pointerId || event.timeStamp - start.timeStamp > 350 ||
+      protectedTarget(event) || !scrollEl.value) return
+  const rect = scrollEl.value.getBoundingClientRect()
+  const x = (event.clientX - rect.left) / rect.width
+  if (x < 1 / 3 || x > 2 / 3) viewport?.turnPage(x < 0.5 ? -1 : 1)
+  else if (immersive.value) revealTop.value = revealBottom.value = !revealTop.value
 }
 
 function onPointerLeave(): void {
@@ -363,6 +478,9 @@ function runAction(id: ShortcutActionId): void {
     case 'bookmarks':
       openSheet('bookmarks')
       break
+    case 'search':
+      startSearch()
+      break
     case 'recent':
       openSheet('recent')
       break
@@ -378,6 +496,17 @@ function runAction(id: ShortcutActionId): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (seek.value !== null) {
+    if (event.key === 'Escape' || (event.key === 'Enter' && event.target instanceof HTMLInputElement)) {
+      event.preventDefault()
+      if (event.key === 'Escape') cancelSeek()
+      else confirmSeek()
+    }
+    return
+  }
+  if (event.target instanceof Element && event.target.closest('.auto-scroll') &&
+      ['Enter', ' '].includes(event.key)) return
+  if (archiveBusy.value) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (event.altKey || event.ctrlKey || event.metaKey) return
@@ -388,11 +517,12 @@ function onKeydown(event: KeyboardEvent): void {
     else if (tocOpen.value || settingsOpen.value) {
       tocOpen.value = false
       settingsOpen.value = false
-    } else if (immersive.value) toggleImmersive()
+    } else if (reviewing.value) reader.resume()
+    else if (immersive.value) toggleImmersive()
     return
   }
 
-  if (status.value !== 'reading') return
+  if (status.value !== 'reading' || sheet.value === 'search' || sheet.value === 'recap') return
   const action = match(event)
   if (!action) return
   event.preventDefault()
@@ -405,23 +535,42 @@ function openPicker(): void {
   fileInput.value?.click()
 }
 
+async function importFile(file?: File) {
+  if (!file || archiveBusy.value || status.value === 'loading') return
+  sheet.value = null
+  if (/\.json$/i.test(file.name)) {
+    openSheet('recent')
+    flash('请点击「恢复备份」选择 JSON 文件')
+    return
+  }
+  await openFile(file)
+}
+
 async function onPick(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await openFile(file)
+  await importFile(file)
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
   dragging.value = false
+  if (archiveBusy.value) return
   const file = event.dataTransfer?.files?.[0]
-  if (file) await openFile(file)
+  await importFile(file)
 }
 
 onMounted(() => {
   stopSystemTheme = watchSystemTheme((dark) => {
     systemDark.value = dark
   })
+  window.addEventListener('pointerdown', manualInput, true)
+  window.addEventListener('click', manualInput, true)
+  window.addEventListener('keydown', manualInput, true)
+  window.addEventListener('wheel', manualInput, true)
+  window.addEventListener('pagehide', pauseScroll, true)
+  window.addEventListener('blur', cancelSeek)
+  window.addEventListener('blur', pauseScroll)
   window.addEventListener('beforeunload', flushPosition)
   window.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -431,6 +580,14 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopSystemTheme()
   viewport?.destroy()
+  stopScroll()
+  window.removeEventListener('pointerdown', manualInput, true)
+  window.removeEventListener('click', manualInput, true)
+  window.removeEventListener('keydown', manualInput, true)
+  window.removeEventListener('wheel', manualInput, true)
+  window.removeEventListener('pagehide', pauseScroll, true)
+  window.removeEventListener('blur', cancelSeek)
+  window.removeEventListener('blur', pauseScroll)
   window.removeEventListener('beforeunload', flushPosition)
   window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -481,6 +638,7 @@ onBeforeUnmount(() => {
           <span class="book-name">{{ book?.name }}</span>
           <span class="chapter-name">{{ chapter?.title }}</span>
         </div>
+        <button class="nav" :title="'搜索与回顾（' + hint('search') + '）'" @mousedown.prevent @click="startSearch">搜索</button>
         <button
           class="nav toggler"
           :title="`书签列表（${hint('bookmarks')}）；加书签 ${hint('bookmark')}`"
@@ -499,17 +657,24 @@ onBeforeUnmount(() => {
         <button class="nav toggler" :title="`最近打开（${hint('recent')}）`" @click="runAction('recent')">
           最近
         </button>
+        <button class="nav" @click="openSheet('recap')">回顾</button>
         <button class="open" @click="openPicker">换一本</button>
       </header>
 
+      <div v-if="welcome && !sheet" class="welcome">
+        <button class="nav" @click="openSheet('recap')">已离开 {{ daysAway }} 天 · 回顾前文</button>
+        <button class="nav" @click="welcome = false">继续阅读</button>
+      </div>
       <div class="body">
         <TocPanel
           v-if="tocOpen"
           :chapters="chapters"
           :current="chapterIndex"
+          :hide-future="prefs.hideFuture"
+          @privacy="updatePrefs({ hideFuture: $event })"
           :book-name="book?.name"
           :width="tocWidth"
-          @pick="jumpTo($event, 0)"
+          @pick="pickChapter"
           @resize="dragToc"
           @resize-end="saveTocWidth"
           @close="tocOpen = false"
@@ -519,6 +684,13 @@ onBeforeUnmount(() => {
           <SettingsPanel
             v-if="settingsOpen"
             :settings="settings"
+            :individual="individual"
+            :presets="presets"
+            :resolved-theme="resolvedTheme"
+            @scope="setIndividual"
+            @save="savePreset"
+            @remove="removePreset"
+            @apply="replaceSettings"
             :encoding="encoding"
             :encoding-label="encodingLabel"
             :can-switch-encoding="canSwitchEncoding"
@@ -531,7 +703,9 @@ onBeforeUnmount(() => {
             @close="settingsOpen = false"
           />
 
-          <main ref="scrollEl" class="reader">
+          <main ref="scrollEl" class="reader"
+            :style="{ backgroundColor: settings.colors?.background, color: settings.colors?.text }"
+            @pointerdown="beginTap" @pointermove="trackTap" @pointercancel="tap = null" @pointerup="finishTap">
             <article class="page">
               <section
                 v-for="index in renderedChapters"
@@ -557,7 +731,31 @@ onBeforeUnmount(() => {
           </main>
 
           <footer class="status" :class="{ hidden: !statusVisible }">
+            <div class="seek" @pointercancel="cancelSeek">
+              <input type="range" min="0" max="10000" aria-label="全书进度"
+                :aria-valuetext="((seek ?? reader.fraction.value * 10000) / 100).toFixed(2) + '%'"
+                :disabled="blocked" :value="seek ?? Math.round(reader.fraction.value * 10000)"
+                @input="seek = Number(($event.target as HTMLInputElement).value)" />
+              <div v-if="destination && seek !== null" class="preview">
+                <strong>{{ reviewing ? '回看 · ' : '' }}{{ (seek / 100).toFixed(2) }}% · {{ chapters[destination.chapterIndex]?.title }} · 第 {{ destination.paragraphIndex + 1 }} 段</strong>
+                <p>{{ destination.excerpt }}</p>
+                <button class="nav" @click="cancelSeek">取消</button>
+                <button class="nav" @click="confirmSeek">跳转</button>
+              </div>
+            </div>
+            <template v-if="!reviewing && (canBack || canForward)">
+              <button class="history" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
+              <button class="history" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
+            </template>
             <span class="pos">{{ chapterLabel }}</span>
+            <div class="auto-scroll">
+              <button class="nav" :disabled="blocked" @click="toggleScroll">
+                {{ running ? '暂停滚动' : '自动滚动' }}
+              </button>
+              <input v-model.number="speed" type="range" min="5" max="150" step="5"
+                aria-label="滚动速度" :aria-valuetext="speed + ' 像素每秒'" />
+              <span>{{ speed }} px/s</span>
+            </div>
             <span class="keys">{{ keysHint }}</span>
             <span v-if="notice" class="notice">⚠ {{ notice }}</span>
           </footer>
@@ -572,12 +770,14 @@ onBeforeUnmount(() => {
     <section v-else-if="status === 'error'" class="center">
       <p class="error">打不开这个文件：{{ errorMessage }}</p>
       <button class="primary" @click="openPicker">重新选一个 TXT</button>
+      <button class="nav" @click="openSheet('recent')">本机书库与备份</button>
     </section>
 
     <section v-else class="center">
       <h1 class="title">把 TXT 小说拖进来</h1>
       <p class="muted">或者</p>
       <button class="primary" @click="openPicker">选择文件</button>
+      <button class="nav" @click="openSheet('recent')">本机书库与备份</button>
       <p class="fine">
         单文件、断网可用；打开过的书留在本机，下次打开自动回到上次读到的位置，最近读过的几本也能一键接着读。
       </p>
@@ -589,8 +789,25 @@ onBeforeUnmount(() => {
       :current-id="book?.id"
       @open="openRecentBook"
       @remove="dropBook"
+      @busy="archiveBusy = $event"
       @close="sheet = null"
-    />
+      v-slot="{ setBusy }"
+    >
+      <ArchiveTools :library="library" :settings="settings" :count="recentBooks.length"
+        :current-id="reader.removed.value ? undefined : book?.id" @busy="setBusy" @refresh="refreshRecent" @settings="replaceSettings" />
+    </RecentPanel>
+
+    <SearchPanel v-if="sheet === 'search'" :lines="chapterParagraphs" :chapters="chapters"
+      :origin="origin" :initial="searchText" @pick="visit" @close="sheet = null" />
+    <RecapPanel v-if="sheet === 'recap'" :main="main" :days="daysAway" :lines="paragraphsOf"
+      :chapters="chapters" :snapshots="snapshots" @pick="visit" @close="sheet = null" />
+    <div v-if="reviewing && seek === null && !sheet && !settingsOpen && !tocOpen && status === 'reading'"
+      class="return">
+      <button class="nav" aria-label="后退" :disabled="!canBack" @click="reader.back">←</button>
+      <button class="nav" aria-label="前进" :disabled="!canForward" @click="reader.forward">→</button>
+      <button class="nav" @click="reader.resume">回到主进度</button>
+      <button class="nav" @click="flushPosition(); reader.continueHere()">从这里继续读</button>
+    </div>
 
     <BookmarkPanel
       v-if="sheet === 'bookmarks'"
@@ -846,6 +1063,24 @@ button {
   font-size: 0.9em;
 }
 
+.seek { flex: 0 0 100%; position: relative; }
+.seek input { display: block; margin: 0; width: 100%; height: 24px; accent-color: var(--accent); }
+.preview {
+  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  width: min(100%, 420px); padding: 12px; box-sizing: border-box; z-index: 35;
+  background: var(--bar); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: 0 4px 20px #0002; overflow-wrap: anywhere;
+}
+.preview p { margin: 6px 0; line-height: 1.6; }
+.preview strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.auto-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.auto-scroll input { width: 88px; accent-color: var(--accent); }
+.auto-scroll span { width: 52px; }
 .status {
   flex: none;
   display: flex;
@@ -890,7 +1125,9 @@ button {
   bottom: 64px;
   z-index: 60;
   transform: translateX(-50%);
-  max-width: min(560px, 86vw);
+  width: max-content;
+  max-width: min(560px, 80vw);
+  pointer-events: none;
   padding: 8px 16px;
   border: 1px solid var(--border, #e3ddd0);
   border-radius: 999px;
@@ -959,7 +1196,25 @@ button {
   border-radius: 12px;
 }
 
+.welcome { display: flex; justify-content: center; background: var(--panel); }
+.history { color: var(--accent); border: 0; background: transparent; cursor: pointer; padding: 3px 9px; }
+.history:disabled { opacity: .4; }
+.return { position: fixed; z-index: 9; background: var(--bar); border-radius: 8px; bottom: 108px; right: 8px; display: flex; gap: 3px; box-shadow: 0 3px 14px #0002; }
+.bar button { white-space: nowrap; }
+@media (max-width: 840px) {
+  .bar { gap: 4px; padding: 6px; flex-wrap: wrap; }
+  .bar button { padding: 6px 7px; font-size: 13px; }
+  .where { order: -1; flex: 1 0 100%; flex-direction: row; justify-content: center; gap: 8px; }
+  .bar { justify-content: center; }
+  .body { position: relative; }
+}
 @media (max-width: 720px) {
+  .bar { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .where { grid-column: 1 / 8; min-width: 0; }
+  .bar .open { grid-column: 8; grid-row: 1; }
+  .bar button { padding: 9px 0; font-size: min(3.45vw, 13px); }
+  .return button { padding: 10px 7px; font-size: 13px; }
+  .bar .count { font-size: 10px; margin-left: 1px; }
   .keys {
     display: none;
   }

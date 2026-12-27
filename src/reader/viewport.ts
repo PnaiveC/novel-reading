@@ -2,10 +2,9 @@ import {
   extendedWindow,
   grownWindowStart,
   trimmedWindowStart,
-  visiblePosition,
+  firstVisible,
   windowAround,
   type ChapterWindow,
-  type ParagraphBox,
   type ReadingPosition,
 } from '../core/continuous'
 import { anchorScrollTop, pageTurnTop } from '../core/scroll'
@@ -33,10 +32,12 @@ export interface ReadingViewportOptions {
  */
 export interface ReadingViewport {
   /** 落位：段落锚点 0 连章节标题一起顶到顶部，> 0 就落到那一段 */
-  jumpTo(chapterIndex: number, paragraphIndex: number): Promise<void>
+  jumpTo(chapterIndex: number, paragraphIndex: number, offset?: number): Promise<void>
   /** 本章开头 / 结尾（Home / End） */
   chapterStart(): void
   chapterEnd(): void
+  /** 按时间前进，返回 false 表示已到全书末尾 */
+  advance(seconds: number, speed: number): boolean
   /** 翻页：最多一屏，不越过上下边界（PgDn / PgUp） */
   turnPage(direction: 1 | -1): void
   /** 立刻按当前滚动位置同步一次（切后台 / 卸载前 flush） */
@@ -93,19 +94,44 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     })
   }
 
-  /** 视口里每段正文的底边坐标：段落锚点就从这里反推 */
-  function paragraphBoxes(): ParagraphBox[] {
-    const boxes: ParagraphBox[] = []
-    container.querySelectorAll<HTMLElement>('[data-p]').forEach((node) => {
-      const section = node.closest<HTMLElement>('[data-chapter]')
-      if (!section) return
-      boxes.push({
-        chapterIndex: Number(section.dataset.chapter ?? 0),
-        paragraphIndex: Number(node.dataset.p ?? 0),
-        bottom: node.getBoundingClientRect().bottom,
-      })
-    })
-    return boxes
+  // 段落只有一个文本节点。二分定位第一行可见文字，换行后仍按同一字符恢复。
+  function characterBox(node: HTMLElement, index: number) {
+    const text = node.firstChild
+    if (!text || text.nodeType !== 3 || !text.textContent) return null
+    const range = node.ownerDocument.createRange()
+    const start = Math.min(index, text.textContent.length - 1)
+    range.setStart(text, start)
+    range.setEnd(text, start + 1)
+    return range.getBoundingClientRect?.() ?? null
+  }
+
+  function visibleOffset(node: HTMLElement) {
+    const top = container.getBoundingClientRect().top
+    const box = node.getBoundingClientRect()
+    if (box.top >= top || box.height < container.clientHeight / 2) return 0
+    let lo = 0
+    let hi = (node.textContent?.length ?? 1) - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      const rect = characterBox(node, mid)
+      if (!rect) return 0
+      if (rect.bottom <= top) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  function topParagraph(): ReadingPosition | null {
+    const nodes = container.querySelectorAll<HTMLElement>('[data-p]')
+    const index = firstVisible(nodes.length, i => nodes[i].getBoundingClientRect().bottom,
+      container.getBoundingClientRect().top)
+    if (index < 0) return null
+    const node = nodes[index]
+    const section = node.closest<HTMLElement>('[data-chapter]')
+    if (!section) return null
+    const offset = visibleOffset(node)
+    return { chapterIndex: Number(section.dataset.chapter), paragraphIndex: Number(node.dataset.p),
+      ...(offset ? { offset } : {}) }
   }
 
   function sectionOf(chapterIndex: number): HTMLElement | null {
@@ -133,7 +159,7 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
   }
 
   function reportPosition(next: ReadingPosition): void {
-    if (next.chapterIndex === position.chapterIndex && next.paragraphIndex === position.paragraphIndex) {
+    if (next.chapterIndex === position.chapterIndex && next.paragraphIndex === position.paragraphIndex && next.offset === position.offset) {
       return
     }
     position = next
@@ -178,22 +204,30 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
   }
 
   /** 落位：段落锚点 0 时连章节标题一起顶到顶部，> 0 时把那一段顶到顶部 */
-  function placeAt(chapterIndex: number, paragraphIndex: number): void {
+  function placeAt(chapterIndex: number, paragraphIndex: number, offset = 0): void {
     const section = sectionOf(chapterIndex)
     const node =
-      paragraphIndex > 0
+      paragraphIndex > 0 || offset > 0
         ? section?.querySelectorAll<HTMLElement>('[data-p]')[paragraphIndex]
         : null
+    const rect = offset && node ? characterBox(node, offset) : null
+    if (rect) {
+      container.scrollTop += rect.top - container.getBoundingClientRect().top
+      return
+    }
     container.scrollTop = node ? sectionTop(node) : section ? sectionTop(section) : 0
   }
 
   function syncPosition(): void {
     if (restoring || destroyed) return
     if (!container.clientHeight) return
-    const next = visiblePosition(paragraphBoxes(), container.getBoundingClientRect().top)
+    const next = topParagraph()
     if (!next) return
     reportPosition(next)
     void ensureWindow(next.chapterIndex)
+    if (container.scrollTop + container.clientHeight >= container.scrollHeight - 1) {
+      void fillBelow(container.scrollTop + Math.max(1, container.clientHeight / 2))
+    }
   }
 
   function onScroll(): void {
@@ -204,11 +238,30 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     })
   }
 
-  async function jumpTo(chapterIndex: number, paragraphIndex: number): Promise<void> {
-    position = { chapterIndex, paragraphIndex }
+  // 极短章节可能连三章也铺不满一屏。先补足目标下方的正文，避免滚动条提前到底。
+  async function fillBelow(target: number): Promise<void> {
+    let required = target + container.clientHeight
+    while (!destroyed && container.clientHeight && window.end < chapterCount() - 1) {
+      const last = sectionOf(window.end)
+      if (!last) break
+      const bottom = last.getBoundingClientRect().bottom - container.getBoundingClientRect().top + container.scrollTop
+      if (bottom > required) break
+      required = target + 2 * container.clientHeight
+      setWindow({ ...window, end: Math.min(chapterCount() - 1, window.end + 3) })
+      await afterRender()
+    }
+  }
+
+  async function jumpTo(chapterIndex: number, paragraphIndex: number, offset?: number): Promise<void> {
+    restoring = true
+    position = { chapterIndex, paragraphIndex, offset: offset || undefined }
     setWindow(windowAround(chapterIndex, chapterCount()))
     await afterRender()
-    placeAt(chapterIndex, paragraphIndex)
+    const section = sectionOf(chapterIndex)
+    const target = paragraphIndex > 0 || offset ? section?.querySelectorAll<HTMLElement>('[data-p]')[paragraphIndex] : section
+    if (target) await fillBelow(offset ? sectionTop(target) + target.getBoundingClientRect().height : sectionTop(target))
+    if (destroyed || position.chapterIndex !== chapterIndex || position.paragraphIndex !== paragraphIndex) return
+    placeAt(chapterIndex, paragraphIndex, offset)
     holdRestore()
     await ensureWindow(chapterIndex)
   }
@@ -217,18 +270,39 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     const section = sectionOf(position.chapterIndex)
     if (!section) return
     container.scrollTop = sectionTop(section)
+    reportPosition({ chapterIndex: position.chapterIndex, paragraphIndex: 0 })
     holdRestore()
   }
 
   function chapterEnd(): void {
-    const next = sectionOf(position.chapterIndex + 1)
-    if (!next) {
-      container.scrollTop = container.scrollHeight
-      holdRestore()
-      return
-    }
-    container.scrollTop = Math.max(0, sectionTop(next) - 1)
+    const section = sectionOf(position.chapterIndex)
+    if (!section) return
+    // 末段留在本屏内，避免把下一章标题当作本章结尾。
+    const last = section.querySelector<HTMLElement>('[data-p]:last-child') ?? section
+    const bottom = last.getBoundingClientRect().bottom - container.getBoundingClientRect().top + container.scrollTop
+    container.scrollTop = Math.max(sectionTop(section), bottom - container.clientHeight + 12)
+    const next = topParagraph()
+    if (next?.chapterIndex === position.chapterIndex) reportPosition(next)
     holdRestore()
+  }
+
+  // 只保留浏览器取整造成的余量，窗口裁剪后的坐标以实际位置为准。
+  let remainder = 0
+  function advance(seconds: number, speed: number): boolean {
+    if (destroyed) return false
+    if (restoring || !container.clientHeight) return true
+    const before = container.scrollTop
+    const distance = remainder + speed * seconds
+    if (distance >= 1) {
+      container.scrollTop = before + Math.floor(distance)
+    }
+    remainder = distance - (container.scrollTop - before)
+    if (container.scrollTop + container.clientHeight < container.scrollHeight - 1) return true
+    remainder = 0
+    // 短章可能只滚到了当前窗口底部。同步前记录边界，等新章节渲染后再判定。
+    const last = window.end >= chapterCount() - 1
+    syncPosition()
+    return !last
   }
 
   function turnPage(direction: 1 | -1): void {
@@ -249,6 +323,7 @@ export function createReadingViewport(options: ReadingViewportOptions): ReadingV
     jumpTo,
     chapterStart,
     chapterEnd,
+    advance,
     turnPage,
     syncPosition,
     chapterWindow: () => ({ ...window }),

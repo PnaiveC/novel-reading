@@ -39,3 +39,38 @@ export function positionLabel(
   if (!chapterCount) return fallback
   return `第 ${chapterIndex + 1}/${chapterCount} 章 · 全书 ${percent}%`
 }
+
+/** 返回不超过目标的最后一个起点，跳过连续空章。 */
+export function indexAt(starts: readonly number[], target: number): number {
+  let lo = 0
+  let hi = starts.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (starts[mid] <= target) lo = mid + 1
+    else hi = mid
+  }
+  return Math.max(0, lo - 1)
+}
+
+/** 章内去掉空行与缩进，字符偏移与视口的文本节点一致。 */
+export function paragraphSpan(lines: readonly string[]): BookSpan {
+  let total = 0
+  const offsets = lines.map(line => {
+    const start = total
+    total += line.length
+    return start
+  })
+  return { offsets, total }
+}
+
+export function seekPosition(book: BookSpan, fraction: number, getSpan: (index: number) => BookSpan) {
+  const target = Math.max(0, Math.min(1, fraction)) * book.total
+  const chapterIndex = target === 0 ? 0 : indexAt(book.offsets, target)
+  const start = book.offsets[chapterIndex] ?? 0
+  const length = (book.offsets[chapterIndex + 1] ?? book.total) - start
+  const chapter = getSpan(chapterIndex)
+  const char = Math.max(0, Math.min(chapter.total - 1,
+    Math.floor((target - start) / Math.max(1, length) * chapter.total)))
+  const paragraphIndex = indexAt(chapter.offsets, char)
+  return { chapterIndex, paragraphIndex, offset: char - (chapter.offsets[paragraphIndex] ?? 0) }
+}

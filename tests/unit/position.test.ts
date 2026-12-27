@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseChapters } from '../../src/core/chapterParser'
-import { computeBookSpan, percentAt, positionLabel } from '../../src/core/position'
+import { computeBookSpan, percentAt, positionLabel, paragraphSpan, seekPosition } from '../../src/core/position'
 
 const CHAPTERS = parseChapters('第一章 开头\n' + '一'.repeat(90) + '\n第二章 结尾\n' + '二'.repeat(10) + '\n')
 
@@ -47,4 +47,14 @@ describe('positionLabel', () => {
   it('没有章节时退回空串', () => {
     expect(positionLabel(0, 0, 0)).toBe('')
   })
+})
+
+it('预览按字符分布跨章，跳过空章并夹住首尾', () => {
+  const book = { offsets: [0, 80, 80], total: 100 }
+  const lines = (i: number) => paragraphSpan(i === 0 ? ['甲'.repeat(10), '乙'.repeat(70)] : ['尾'.repeat(20)])
+  expect(seekPosition(book, 0, lines)).toEqual({ chapterIndex: 0, paragraphIndex: 0, offset: 0 })
+  expect(seekPosition(book, 0.5, lines)).toEqual({ chapterIndex: 0, paragraphIndex: 1, offset: 40 })
+  expect(seekPosition(book, 0.8, lines)).toEqual({ chapterIndex: 2, paragraphIndex: 0, offset: 0 })
+  expect(seekPosition(book, 1, lines)).toEqual({ chapterIndex: 2, paragraphIndex: 0, offset: 19 })
+  expect(seekPosition({offsets: [], total: 0}, 1, () => paragraphSpan([])).offset).toBe(0)
 })

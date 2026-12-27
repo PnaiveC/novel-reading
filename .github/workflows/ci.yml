@@ -10,11 +10,12 @@ on:
 
 jobs:
     test-backend:
+        name: Test backend
         runs-on: ubuntu-latest
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v6
 
-            - uses: actions/setup-python@v5
+            - uses: actions/setup-python@v6
               with:
                 python-version: "3.12"
                 cache: pip
@@ -23,3 +24,16 @@ jobs:
                 pip install -r requirements.txt
             - run: pytest
             - run: ruff check .
+    test-frontend:
+        name: Test frontend
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: actions/setup-node@v6
+              with:
+                node-version: "25"
+                cache: npm
+            - run: npm ci
+            - run: npm test
+            - run: npm run build
